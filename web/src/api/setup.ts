@@ -1,4 +1,4 @@
-import { defaultFetcher, isRecord, send, type ApiResult, type Fetcher } from './http';
+import { defaultFetcher, isKeyUri, isRecord, send, type ApiResult, type Fetcher } from './http';
 
 /** Setup API (`internal/auth/setup_http.go`). Paths are constants; nothing here is built from input. */
 const BASE = '/api/v1/setup/';
@@ -28,6 +28,8 @@ export interface TotpBegin {
   period: number;
   /** Reveal-once seed. The caller owns it and must drop it as soon as the state that shows it ends. */
   secret: string;
+  /** The key URI of the same enrollment (contains the seed), for the QR code. Same lifetime as the seed. */
+  uri?: string;
 }
 
 interface DecodedView {
@@ -82,7 +84,7 @@ function decodeView(value: unknown): DecodedView | null {
 
 function decodeTotp(value: unknown): TotpBegin | null {
   if (!isRecord(value) || typeof value.secret !== 'string' || value.secret === '' || typeof value.algorithm !== 'string' || typeof value.digits !== 'number' || typeof value.period !== 'number') return null;
-  return { secret: value.secret, algorithm: value.algorithm, digits: value.digits, period: value.period };
+  return { secret: value.secret, algorithm: value.algorithm, digits: value.digits, period: value.period, ...(isKeyUri(value.uri) ? { uri: value.uri } : {}) };
 }
 
 function decodeComplete(value: unknown): { username: string } | null {

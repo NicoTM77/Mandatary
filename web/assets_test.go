@@ -112,3 +112,83 @@ func TestStaticCSPAllowsOnlySameOriginConnect(t *testing.T) {
 		}
 	}
 }
+
+// The browser-tab icon and the first-paint theme script are packaged assets under /assets (pre-Phase-2
+// correction pass). They are real files with the right content type; the same-origin allowlist is unchanged,
+// so an icon or script that is NOT packaged is a plain 404, never the application HTML posing as an image.
+func TestTabIconAndThemeScriptAreServedWithTheirOwnContentTypes(t *testing.T) {
+	cases := []struct {
+		path, contentType, magic string
+	}{
+		{"/assets/favicon.svg", "image/svg+xml", "<svg"},
+		{"/assets/favicon-32.png", "image/png", "\x89PNG\r\n\x1a\n"},
+		{"/assets/apple-touch-icon.png", "image/png", "\x89PNG\r\n\x1a\n"},
+		{"/assets/theme-init.js", "text/javascript", "(function"},
+	}
+	for _, c := range cases {
+		t.Run(c.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, c.path, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s: %d", c.path, w.Code)
+			}
+			if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, c.contentType) {
+				t.Fatalf("%s content type %q, want %q", c.path, ct, c.contentType)
+			}
+			if w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Set-Cookie") != "" {
+				t.Fatalf("%s headers: %v", c.path, w.Header())
+			}
+			body := w.Body.String()
+			head512 := body[:min(len(body), 512)]
+			if !strings.Contains(head512, c.magic) || strings.Contains(strings.ToLower(head512), "<!doctype html") {
+				t.Fatalf("%s is not the expected file", c.path)
+			}
+			head := httptest.NewRecorder()
+			Handler().ServeHTTP(head, httptest.NewRequest(http.MethodHead, c.path, nil))
+			if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Type") != w.Header().Get("Content-Type") {
+				t.Fatalf("HEAD %s: %d %q", c.path, head.Code, head.Header().Get("Content-Type"))
+			}
+		})
+	}
+}
+
+func TestMissingIconsAreNotFoundAndNeverApplicationHTML(t *testing.T) {
+	for _, path := range []string{"/favicon.ico", "/favicon.svg", "/favicon.png", "/apple-touch-icon.png", "/assets/favicon.ico", "/assets/favicon-16.png", "/assets/missing.svg", "/assets/missing.png", "/assets/../favicon.svg", "/assets/theme-init.js/", "/assets/favicon.svg/x"} {
+		t.Run(path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("%s: %d, want 404", path, w.Code)
+			}
+			if strings.Contains(strings.ToLower(w.Body.String()), "<!doctype html") || strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
+				t.Fatalf("%s answered with HTML", path)
+			}
+		})
+	}
+}
+
+// Every application document links the packaged icons and the theme script by absolute same-origin /assets
+// paths, so a direct entry or a reload at /setup, /login or any admin route finds the same files; each linked
+// file exists in the embedded build.
+func TestEveryDocumentRouteLinksPackagedIconsAndThemeScript(t *testing.T) {
+	links := []string{
+		`<script src="/assets/theme-init.js"></script>`,
+		`<link rel="icon" type="image/svg+xml" sizes="any" href="/assets/favicon.svg" />`,
+		`<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png" />`,
+		`<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />`,
+	}
+	for _, path := range []string{"/", "/setup", "/login", "/security", "/recovery", "/agents", "/policy", "/policy/users", "/policy/groups", "/policy/agents", "/backup", "/restore", "/restore/review"} {
+		w := httptest.NewRecorder()
+		Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		for _, link := range links {
+			if !strings.Contains(w.Body.String(), link) {
+				t.Fatalf("%s does not contain %s", path, link)
+			}
+		}
+	}
+	for _, name := range []string{"dist/assets/favicon.svg", "dist/assets/favicon-32.png", "dist/assets/apple-touch-icon.png", "dist/assets/theme-init.js"} {
+		if info, err := fs.Stat(assets, name); err != nil || info.Size() == 0 {
+			t.Fatalf("%s is not embedded: %v", name, err)
+		}
+	}
+}

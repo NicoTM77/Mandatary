@@ -113,15 +113,18 @@ test('the gallery states every approved lifecycle: a blocked delete, a missing t
 });
 
 test('rendering the gallery and switching theme touches no storage, cookie or network', () => {
+  localStorage.clear();
   const setItem = vi.spyOn(Storage.prototype, 'setItem');
   const fetchSpy = vi.fn();
   vi.stubGlobal('fetch', fetchSpy);
   mount('policy');
-  fireEvent.click(screen.getAllByRole('button', { name: 'Use dark theme' })[0] as HTMLElement);
-  expect(setItem).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole('button', { name: /^Theme: / })[0] as HTMLElement);
+  // The only thing the UI may store is the theme choice (`system` -> `light`), under its one non-secret key.
+  expect(setItem.mock.calls).toEqual([['mandatary-theme', 'light']]);
   expect(fetchSpy).not.toHaveBeenCalled();
   expect(document.cookie).toBe('');
-  expect(localStorage.length + sessionStorage.length).toBe(0);
+  expect(Object.keys(localStorage)).toEqual(['mandatary-theme']);
+  expect(sessionStorage.length).toBe(0);
   vi.unstubAllGlobals();
 });
 

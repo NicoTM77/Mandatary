@@ -413,6 +413,7 @@ func (s *Setup) BeginTOTP(ctx context.Context, secret []byte, algorithm string) 
 	if err != nil {
 		return Enrollment{}, ErrSetupUnavailable
 	}
+	account := ""
 	err = s.run(ctx, func(ctx context.Context, q *store.Queries, now int64) error {
 		sess, _, e := verifySession(ctx, q, secret, now)
 		if e != nil {
@@ -444,6 +445,12 @@ func (s *Setup) BeginTOTP(ctx context.Context, secret []byte, algorithm string) 
 		if e != nil {
 			return e
 		}
+		// The label of the enrollment QR: the account this key will sign in (staged, still inert, or the reset target).
+		owner, e := q.GetUser(ctx, userID)
+		if e != nil {
+			return e
+		}
+		account = owner.Username
 		if e = q.CreatePendingTOTP(ctx, store.CreatePendingTOTPParams{ID: id, UserID: userID, CredentialGeneration: c.CredentialGeneration, CreatedAt: now, EncryptedSecret: encrypted, TotpAlgorithm: nullStr(algorithm)}); e != nil {
 			return e
 		}
@@ -459,7 +466,7 @@ func (s *Setup) BeginTOTP(ctx context.Context, secret []byte, algorithm string) 
 	if err != nil {
 		return Enrollment{}, err
 	}
-	return Enrollment{ID: id, secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(seed)}, nil
+	return Enrollment{ID: id, Account: account, secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(seed)}, nil
 }
 
 // ConfirmTOTP proves control of the provisioned authenticator. Replay and retry

@@ -371,7 +371,7 @@ func (h *SetupHTTP) totpBegin(w http.ResponseWriter, r *http.Request, session Se
 	seed := enrollment.ExportOnce()
 	defer clear(seed)
 	// The seed is shown exactly once, over the protected channel, never logged.
-	writeJSON(w, http.StatusOK, map[string]any{"authenticator_id": enrollment.ID, "secret": string(seed), "algorithm": body.Algorithm, "digits": 6, "period": 30})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticator_id": enrollment.ID, "secret": string(seed), "algorithm": body.Algorithm, "digits": 6, "period": 30, "uri": provisioningURI(enrollment.Account, seed, body.Algorithm, 6, 30)})
 }
 
 func (h *SetupHTTP) totpConfirm(w http.ResponseWriter, r *http.Request, session SetupSession) {

@@ -348,20 +348,149 @@ test('the first paint follows the operating system theme and updates when it cha
   expect(document.documentElement.dataset.theme).toBe('light');
 });
 
-test('an explicit choice overrides the system theme, is in-memory only, and is removed on unmount', () => {
-  stubMatchMedia(true);
-  const setItem = vi.spyOn(Storage.prototype, 'setItem');
-  const { unmount } = render(
-    <ThemeProvider>
+const THEME_KEY = 'mandatary-theme';
+
+function mountToggle(initial?: 'system' | 'light' | 'dark') {
+  return render(
+    <ThemeProvider {...(initial ? { initial } : {})}>
       <Probe />
       <ThemeToggle />
     </ThemeProvider>,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Use light theme' }));
+}
+
+const toggleButton = () => screen.getByRole('button', { name: /^Theme: / });
+
+test('the theme button cycles System, Light, Dark, System, names the mode and the next action, and saves each choice', () => {
+  localStorage.clear();
+  stubMatchMedia(true);
+  const { unmount } = mountToggle();
+  expect(toggleButton().textContent).toContain('Theme: System');
+  expect(toggleButton().getAttribute('title')).toBe('Theme: System. Select to switch to Light.');
+  expect(screen.getByRole('button', { name: 'Theme: System. Select to switch to Light.' })).toBeTruthy();
+  expect(document.documentElement.dataset.theme).toBe('dark'); // System on a dark OS
+  expect(localStorage.length).toBe(0); // mounting writes nothing
+
+  fireEvent.click(toggleButton());
+  expect(screen.getByRole('button', { name: 'Theme: Light. Select to switch to Dark.' })).toBeTruthy();
   expect(document.documentElement.dataset.theme).toBe('light');
-  expect(screen.getByRole('button', { name: 'Use dark theme' })).toBeTruthy();
-  expect(setItem).not.toHaveBeenCalled();
+  expect(localStorage.getItem(THEME_KEY)).toBe('light');
+
+  fireEvent.click(toggleButton());
+  expect(screen.getByRole('button', { name: 'Theme: Dark. Select to switch to System.' })).toBeTruthy();
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  expect(localStorage.getItem(THEME_KEY)).toBe('dark');
+
+  fireEvent.click(toggleButton());
+  expect(screen.getByRole('button', { name: 'Theme: System. Select to switch to Light.' })).toBeTruthy();
+  expect(localStorage.getItem(THEME_KEY)).toBe('system');
+
+  // The theme key is the ONLY thing the UI stores, and nothing goes to a cookie or session storage.
+  expect(Object.keys(localStorage)).toEqual([THEME_KEY]);
+  expect(sessionStorage.length).toBe(0);
   expect(document.cookie).toBe('');
   unmount();
   expect(document.documentElement.hasAttribute('data-theme')).toBe(false);
+});
+
+test('System follows live operating-system changes; an explicit Light or Dark ignores them', () => {
+  localStorage.clear();
+  const change = stubMatchMedia(false);
+  mountToggle();
+  expect(screen.getByTestId('theme').textContent).toBe('light');
+  act(() => change(true));
+  expect(screen.getByTestId('theme').textContent).toBe('dark'); // system mode follows
+  fireEvent.click(toggleButton()); // Light
+  act(() => change(false));
+  act(() => change(true));
+  expect(screen.getByTestId('theme').textContent).toBe('light'); // explicit light ignores the OS going dark
+  fireEvent.click(toggleButton()); // Dark
+  act(() => change(false));
+  expect(screen.getByTestId('theme').textContent).toBe('dark'); // explicit dark ignores the OS going light
+  fireEvent.click(toggleButton()); // System again: the OS value applies at once
+  expect(screen.getByTestId('theme').textContent).toBe('light');
+  act(() => change(true));
+  expect(screen.getByTestId('theme').textContent).toBe('dark');
+});
+
+test('the saved choice (not the resolved appearance) survives a navigation, which is a full remount', () => {
+  localStorage.clear();
+  stubMatchMedia(true); // system dark
+  const first = mountToggle();
+  fireEvent.click(toggleButton()); // Light
+  expect(document.documentElement.dataset.theme).toBe('light');
+  first.unmount();
+  // The sidebar links are document loads: a new ThemeProvider on the next page. The reported bug was dark here.
+  const second = mountToggle();
+  expect(document.documentElement.dataset.theme).toBe('light');
+  expect(screen.getByRole('button', { name: 'Theme: Light. Select to switch to Dark.' })).toBeTruthy();
+  fireEvent.click(toggleButton()); // Dark
+  second.unmount();
+  mountToggle();
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  expect(localStorage.getItem(THEME_KEY)).toBe('dark');
+});
+
+test.each(['', 'blue', 'LIGHT', ' dark', 'dark\n', '{"theme":"dark"}', 'null'])('a missing or invalid saved value (%j) means System and is never trusted', (saved) => {
+  localStorage.clear();
+  localStorage.setItem(THEME_KEY, saved);
+  stubMatchMedia(true);
+  mountToggle();
+  expect(toggleButton().textContent).toContain('Theme: System');
+  expect(document.documentElement.dataset.theme).toBe('dark');
+});
+
+test('no saved value at all means System', () => {
+  localStorage.clear();
+  stubMatchMedia(false);
+  mountToggle();
+  expect(toggleButton().textContent).toContain('Theme: System');
+  expect(document.documentElement.dataset.theme).toBe('light');
+});
+
+test('unavailable or throwing storage never breaks rendering or switching on the current page', () => {
+  stubMatchMedia(false);
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new DOMException('blocked', 'SecurityError');
+  });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('quota', 'QuotaExceededError');
+  });
+  mountToggle();
+  expect(toggleButton().textContent).toContain('Theme: System');
+  fireEvent.click(toggleButton());
+  expect(document.documentElement.dataset.theme).toBe('light');
+  fireEvent.click(toggleButton());
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  expect(screen.getByRole('button', { name: 'Theme: Dark. Select to switch to System.' })).toBeTruthy();
+});
+
+test('a change made in another tab is followed here', () => {
+  localStorage.clear();
+  stubMatchMedia(false);
+  mountToggle();
+  localStorage.setItem(THEME_KEY, 'dark');
+  act(() => {
+    globalThis.dispatchEvent(new StorageEvent('storage', { key: THEME_KEY }));
+  });
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  localStorage.setItem(THEME_KEY, 'garbage');
+  act(() => {
+    globalThis.dispatchEvent(new StorageEvent('storage', { key: THEME_KEY }));
+  });
+  expect(toggleButton().textContent).toContain('Theme: System');
+  expect(document.documentElement.dataset.theme).toBe('light');
+});
+
+test('the theme button is a real, keyboard-operable button with no pressed state', () => {
+  localStorage.clear();
+  stubMatchMedia(false);
+  mountToggle();
+  const button = toggleButton();
+  expect(button.tagName).toBe('BUTTON');
+  expect(button.getAttribute('type')).toBe('button');
+  expect(button.hasAttribute('aria-pressed')).toBe(false);
+  expect(button.getAttribute('tabindex')).toBeNull();
+  button.focus();
+  expect(document.activeElement).toBe(button);
 });

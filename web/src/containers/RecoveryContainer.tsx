@@ -84,7 +84,7 @@ export function RecoveryContainer({ api: injected }: { api?: RecoveryApi }) {
       if (!mounted.current) return;
       if (result.ok) {
         pending.current = result.data.authenticatorId;
-        setTotp({ kind: 'seed_shown', seed: result.data.seed });
+        setTotp({ kind: 'seed_shown', seed: result.data.seed, ...(result.data.uri ? { uri: result.data.uri } : {}) });
       } else if (result.status === 401) endCapability();
       else setTotp({ kind: 'rejected', reason: 'unavailable', seed: '' });
     });
@@ -92,11 +92,12 @@ export function RecoveryContainer({ api: injected }: { api?: RecoveryApi }) {
 
   function confirmTotp(code: string) {
     const seed = totp.kind === 'seed_shown' || totp.kind === 'confirming' || totp.kind === 'rejected' ? totp.seed : '';
+    const uri = totp.kind === 'seed_shown' || totp.kind === 'confirming' || totp.kind === 'rejected' ? totp.uri : undefined;
     if (seed === '') {
       setTotp({ kind: 'not_started' });
       return;
     }
-    setTotp({ kind: 'confirming', seed });
+    setTotp({ kind: 'confirming', seed, ...(uri ? { uri } : {}) });
     void api.confirmTotp(pending.current, code).then((result) => {
       if (!mounted.current) return;
       if (result.ok) {
@@ -105,7 +106,7 @@ export function RecoveryContainer({ api: injected }: { api?: RecoveryApi }) {
         api.forget();
         setStage({ kind: 'completed' });
       } else if (result.status === 401) endCapability();
-      else setTotp({ kind: 'rejected', reason: result.status === 403 ? 'wrong_code' : commonReason(result.status), seed });
+      else setTotp({ kind: 'rejected', reason: result.status === 403 ? 'wrong_code' : commonReason(result.status), seed, ...(uri ? { uri } : {}) });
     });
   }
 

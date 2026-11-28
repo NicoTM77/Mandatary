@@ -96,9 +96,11 @@ type inventoryBody struct {
 		ID      string `json:"id"`
 		AddedAt int64  `json:"added_at"`
 		Status  string `json:"status"`
+		Label   string `json:"label"`
 	} `json:"totp"`
 	Keys []struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Label string `json:"label"`
 	} `json:"keys"`
 	MaxKeys       int  `json:"max_keys"`
 	WebAuthn      bool `json:"webauthn_available"`
@@ -162,6 +164,7 @@ func TestAccountSecurityHTTPRoutePolicies(t *testing.T) {
 		"POST " + AccountKeyBeginPath:       {Require: RequireSession, Sensitive: OpAuthenticatorChange},
 		"POST " + AccountKeyFinishPath:      {Require: RequireSession, Sensitive: OpAuthenticatorChange},
 		"POST " + AccountKeyRemovePath:      {Require: RequireSession, Sensitive: OpAuthenticatorChange},
+		"POST " + AccountRenamePath:         {Require: RequireSession, Sensitive: OpAuthenticatorChange},
 		"POST " + AccountAddressPath:        {Require: RequireSession, Sensitive: OpNotificationAddress},
 		"POST " + AccountAddressProofPath:   {Require: RequireSession, Sensitive: OpNotificationAddress},
 		"POST " + AccountAddressConfirmPath: {Require: RequireSession, Sensitive: OpNotificationAddress},
@@ -439,6 +442,8 @@ func TestAccountSecurityHTTPTOTPLifecycle(t *testing.T) {
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("the seed response is cacheable")
 	}
+	// The enrollment QR (finding 1): the key URI of this same pending enrollment, filed under the signed-in account.
+	assertEnrollmentQR(t, raw, "synthetic-user")
 	// A pending factor is not shown as usable and cannot sign anyone in.
 	if inv := h.inventory(s); len(inv.TOTP) != 1 {
 		t.Fatalf("pending factor listed: %+v", inv.TOTP)
@@ -573,7 +578,7 @@ func TestAccountSecurityHTTPRecoveryCodesRevealOnce(t *testing.T) {
 func TestAccountSecurityHTTPRejectsForgedRequests(t *testing.T) {
 	h := newSecurityHarness(t)
 	s := h.signIn()
-	paths := []string{StepUpKnowledgePath, StepUpTOTPPath, AccountTOTPPath, AccountTOTPConfirmPath, AccountTOTPRemovePath, AccountRecoveryCodesPath, AccountKeyBeginPath, AccountKeyFinishPath, AccountKeyRemovePath, AccountAddressPath, AccountAddressProofPath, AccountAddressConfirmPath, AccountAddressRemovePath, StepUpKeyBeginPath, StepUpKeyFinishPath}
+	paths := []string{StepUpKnowledgePath, StepUpTOTPPath, AccountTOTPPath, AccountTOTPConfirmPath, AccountTOTPRemovePath, AccountRecoveryCodesPath, AccountKeyBeginPath, AccountKeyFinishPath, AccountKeyRemovePath, AccountRenamePath, AccountAddressPath, AccountAddressProofPath, AccountAddressConfirmPath, AccountAddressRemovePath, StepUpKeyBeginPath, StepUpKeyFinishPath}
 	for _, path := range paths {
 		forged := []loginCall{
 			{method: "POST", path: path, cookie: s.cookie, body: "{}"},

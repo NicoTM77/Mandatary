@@ -6,6 +6,8 @@ import { defaultFetcher, isRecord, send, type ApiResult, type Fetcher, type Requ
 export interface TotpChoice {
   id: string;
   addedAt: number;
+  /** The owner's saved name for it, or '' when none was chosen (the caller then shows a positional default). Display text only. */
+  label: string;
 }
 
 export type LoginStep = { step: 'factor'; next: ReadonlyArray<'totp' | 'webauthn' | 'no-mfa'>; totpFactors: readonly TotpChoice[] } | { step: 'session' };
@@ -41,13 +43,18 @@ export function decodeCeremony(value: unknown): Ceremony | null {
 const KNOWN_NEXT = ['totp', 'webauthn', 'no-mfa'] as const;
 const KNOWN_STEP_UP: readonly StepUpMethodName[] = ['webauthn', 'totp', 'password'];
 
+/** A saved name as the server stores it (1-80 characters). Anything else is dropped to '' (unnamed): it is shown as text only, never trusted. */
+export function decodeLabel(value: unknown): string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 320 && [...value].length <= 80 ? value : '';
+}
+
 export function decodeTotpChoices(value: unknown): TotpChoice[] | null {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) return null;
   const out: TotpChoice[] = [];
   for (const row of value as unknown[]) {
     if (!isRecord(row) || typeof row.id !== 'string' || row.id === '' || typeof row.added_at !== 'number') return null;
-    out.push({ id: row.id, addedAt: row.added_at });
+    out.push({ id: row.id, addedAt: row.added_at, label: decodeLabel(row.label) });
   }
   return out;
 }

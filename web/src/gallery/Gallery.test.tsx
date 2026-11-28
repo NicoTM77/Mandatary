@@ -85,15 +85,18 @@ test('synthetic fixtures are unmistakably fake and not shaped like real secrets'
 });
 
 test('rendering the gallery touches no storage, cookie, network or navigation', () => {
+  localStorage.clear();
   const setItem = vi.spyOn(Storage.prototype, 'setItem');
   const fetchSpy = vi.fn();
   vi.stubGlobal('fetch', fetchSpy);
   mount('');
-  fireEvent.click(screen.getAllByRole('button', { name: 'Use dark theme' })[0] as HTMLElement);
-  expect(setItem).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole('button', { name: /^Theme: / })[0] as HTMLElement);
+  // The only thing the UI may store is the theme choice (`system` -> `light`), under its one non-secret key.
+  expect(setItem.mock.calls).toEqual([['mandatary-theme', 'light']]);
   expect(fetchSpy).not.toHaveBeenCalled();
   expect(document.cookie).toBe('');
-  expect(localStorage.length + sessionStorage.length).toBe(0);
+  expect(Object.keys(localStorage)).toEqual(['mandatary-theme']);
+  expect(sessionStorage.length).toBe(0);
   vi.unstubAllGlobals();
 });
 
@@ -108,7 +111,7 @@ test('the shell view has exactly one main landmark, a skip link first, and the a
 
 test('the theme toggle switches the whole gallery between light and dark', () => {
   mount('');
-  const toggle = screen.getAllByRole('button', { name: /Use (dark|light) theme/ })[0] as HTMLElement;
+  const toggle = screen.getAllByRole('button', { name: /^Theme: / })[0] as HTMLElement;
   const before = document.documentElement.dataset.theme;
   fireEvent.click(toggle);
   expect(document.documentElement.dataset.theme).not.toBe(before);

@@ -76,10 +76,14 @@ export interface SetupAddressesProps {
 export type TotpEnrollState =
   | { kind: 'not_started' }
   | { kind: 'starting' }
-  /** `seed` is shown exactly once and is dropped by the container as soon as the state leaves `seed_shown`/`confirming`/`rejected`. */
-  | { kind: 'seed_shown'; seed: string }
-  | { kind: 'confirming'; seed: string }
-  | { kind: 'rejected'; reason: 'wrong_code' | CommonReason; seed: string }
+  /**
+   * `seed` is shown exactly once and is dropped by the container as soon as the state leaves `seed_shown`/`confirming`/`rejected`.
+   * `uri` is the key URI of the SAME pending enrollment (it contains the seed), drawn as the enrollment QR code; it follows the seed
+   * through every state and is dropped with it. Absent only where a fixture or an older server gave none: the key alone still works.
+   */
+  | { kind: 'seed_shown'; seed: string; uri?: string }
+  | { kind: 'confirming'; seed: string; uri?: string }
+  | { kind: 'rejected'; reason: 'wrong_code' | CommonReason; seed: string; uri?: string }
   /** Enrollment was begun but the seed can no longer be shown (page reloaded). It is never re-displayed. */
   | { kind: 'seed_lost' }
   | { kind: 'proven' };
@@ -194,7 +198,7 @@ export interface StepUpPanelProps {
 
 export interface TotpFactorRow {
   id: string;
-  /** Server-provided non-secret label, e.g. "Authenticator app". */
+  /** The name shown for it: the owner's saved name, or a positional default ("Authenticator app 2") when none was chosen. Plain text. */
   label: string;
   addedOn: string;
   status: 'active' | 'disabled';
@@ -202,8 +206,22 @@ export interface TotpFactorRow {
 
 export interface SecurityKeyRow {
   id: string;
+  /** The name shown for it: the owner's saved name, or a positional default ("Security key 2"). Plain text. */
   name: string;
   addedOn: string;
+}
+
+/** Where an inline rename stands. `invalid_label` is the server refusing a name it cannot store; `denied` is the one public refusal (not yours, gone, or needs a recent verification). */
+export type RenameState = { kind: 'saving' } | { kind: 'rejected'; reason: 'invalid_label' | 'denied' | CommonReason };
+
+/** Optional name for the NEXT registration, collected beside the Add buttons. */
+export interface EnrollmentNaming {
+  totp: string;
+  key: string;
+  totpError?: string;
+  keyError?: string;
+  onTotp: (name: string) => void;
+  onKey: (name: string) => void;
 }
 
 export interface SignInMethodsProps {
@@ -224,6 +242,14 @@ export interface SignInMethodsProps {
    * `fresh`: it was re-read when the removal was asked for. `failed`: it could not be re-read, so the page assumes the worst. Default `fresh`.
    */
   removalCheck?: 'checking' | 'fresh' | 'failed';
+  /** The registration whose name is being edited, if any, and where the save stands. The draft text lives in the editor, not here. */
+  renaming?: { kind: 'totp' | 'webauthn'; id: string; state?: RenameState };
+  /** The saved name the editor starts from, '' when unnamed (the editor then starts from the shown default). Plain text. */
+  onStartRename?: (kind: 'totp' | 'webauthn', id: string) => void;
+  onCancelRename?: () => void;
+  onSaveRename?: (kind: 'totp' | 'webauthn', id: string, label: string) => void;
+  /** Optional names for the next authenticator app / security key. Omitted: no name is offered at enrollment. */
+  naming?: EnrollmentNaming;
   onAddTotp: () => void;
   onAddKey: () => void;
   onAskRemove: (kind: 'totp' | 'webauthn', id: string) => void;
@@ -238,8 +264,8 @@ export type WebAuthnRegisterState =
   | { kind: 'registered' };
 
 /**
- * No key name is collected: the server stores none (no schema field exists), and a label that the
- * page showed once and then lost would only mislead. Keys are listed by when they were added.
+ * A key can be named when it is added (the account page's "Name (optional)" field beside Add security key) and renamed
+ * afterwards from the list. The recovery page registers a replacement key unnamed; it can be named from the account page later.
  */
 export interface WebAuthnRegisterProps {
   state: WebAuthnRegisterState;

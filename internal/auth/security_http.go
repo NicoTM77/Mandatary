@@ -46,6 +46,7 @@ const (
 	AccountKeyBeginPath        = "/api/v1/account/webauthn/register/begin"
 	AccountKeyFinishPath       = "/api/v1/account/webauthn/register/finish"
 	AccountKeyRemovePath       = "/api/v1/account/webauthn/remove"
+	AccountRenamePath          = "/api/v1/account/authenticators/rename"
 	AccountAddressPath         = "/api/v1/account/addresses"
 	AccountAddressProofPath    = "/api/v1/account/addresses/proof"
 	AccountAddressConfirmPath  = "/api/v1/account/addresses/confirm"
@@ -63,7 +64,7 @@ func SecurityPaths() []string {
 		StepUpKnowledgePath, StepUpTOTPPath, StepUpKeyBeginPath, StepUpKeyFinishPath,
 		LoginWebAuthnBeginPath, LoginWebAuthnFinishPath,
 		AccountSecurityPath, AccountTOTPPath, AccountTOTPConfirmPath, AccountTOTPRemovePath, AccountRecoveryCodesPath,
-		AccountKeyBeginPath, AccountKeyFinishPath, AccountKeyRemovePath,
+		AccountKeyBeginPath, AccountKeyFinishPath, AccountKeyRemovePath, AccountRenamePath,
 		AccountAddressPath, AccountAddressProofPath, AccountAddressConfirmPath, AccountAddressRemovePath,
 		RecoveryPath, RecoveryStatePath, RecoveryTOTPPath, RecoveryTOTPConfirmPath, RecoveryKeyBeginPath, RecoveryKeyFinishPath,
 	}
@@ -96,6 +97,7 @@ func RegisterSecurityRoutes(b *Browser, s *Sessions) error {
 		{"POST " + AccountTOTPConfirmPath, factor, h.totpConfirm},
 		{"POST " + AccountTOTPRemovePath, factor, h.totpRemove},
 		{"POST " + AccountRecoveryCodesPath, factor, h.issueCodes},
+		{"POST " + AccountRenamePath, factor, h.rename},
 		{"POST " + AccountAddressPath, address, h.addressPropose},
 		{"POST " + AccountAddressProofPath, address, h.addressSend},
 		{"POST " + AccountAddressConfirmPath, address, h.addressConfirm},
@@ -240,7 +242,7 @@ func usableTOTPIDs(acct accountView) []string {
 func totpFactorRows(acct accountView) []totpRow {
 	rows := []totpRow{}
 	for _, id := range usableTOTPIDs(acct) {
-		rows = append(rows, totpRow{ID: id, AddedAt: acct.totp[id].BoundAt.Int64, Status: "active"})
+		rows = append(rows, totpRow{ID: id, AddedAt: acct.totp[id].BoundAt.Int64, Status: "active", Label: acct.labels[id]})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		return rows[i].AddedAt < rows[j].AddedAt || (rows[i].AddedAt == rows[j].AddedAt && rows[i].ID < rows[j].ID)
@@ -267,15 +269,19 @@ func (a accountView) stepUpMethods(session Session, webauthn bool) []string {
 
 // ───────────────────────── inventory ─────────────────────────
 
+// A row's label is the owner's display name for it, or "" when none was chosen (the page then shows a positional
+// default). It is presentation only (authenticator_label.go).
 type totpRow struct {
 	ID      string `json:"id"`
 	AddedAt int64  `json:"added_at"`
 	Status  string `json:"status"`
+	Label   string `json:"label"`
 }
 
 type keyRow struct {
 	ID      string `json:"id"`
 	AddedAt int64  `json:"added_at"`
+	Label   string `json:"label"`
 }
 
 // inventory returns the signed-in account's own factor, recovery-code and address
@@ -298,6 +304,10 @@ func (h *securityHTTP) inventory(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
+		labels, e := authenticatorLabels(r.Context(), q, session.UserID)
+		if e != nil {
+			labels = map[string]string{} // cosmetic only: the rows still carry their IDs
+		}
 		for _, a := range all {
 			if a.RevokedAt.Valid || a.CredentialGeneration != c.CredentialGeneration || !a.BoundAt.Valid {
 				continue
@@ -308,9 +318,9 @@ func (h *securityHTTP) inventory(w http.ResponseWriter, r *http.Request) {
 				if !liveFactor(c, a, now) {
 					status = "disabled"
 				}
-				totp = append(totp, totpRow{ID: a.ID, AddedAt: a.BoundAt.Int64, Status: status})
+				totp = append(totp, totpRow{ID: a.ID, AddedAt: a.BoundAt.Int64, Status: status, Label: labels[a.ID]})
 			case a.Kind == "webauthn" && a.State == "active":
-				keys = append(keys, keyRow{ID: a.ID, AddedAt: a.BoundAt.Int64})
+				keys = append(keys, keyRow{ID: a.ID, AddedAt: a.BoundAt.Int64, Label: labels[a.ID]})
 			case a.Kind == "recovery_code" && liveFactor(c, a, now):
 				codes++
 			}
@@ -368,18 +378,21 @@ func (h *securityHTTP) totpBegin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !decodeStrict(r, &struct{}{}, true) {
+	var body struct {
+		Label string `json:"label"`
+	}
+	if !decodeStrict(r, &body, true) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	enrollment, err := h.s.l.BeginTOTP(r.Context(), session.Secret(), totpAlgorithm)
+	enrollment, err := h.s.l.BeginTOTPNamed(r.Context(), session.Secret(), totpAlgorithm, body.Label)
 	if err != nil {
-		fault(w, err)
+		labelFault(w, err)
 		return
 	}
 	seed := enrollment.ExportOnce()
 	defer clear(seed)
-	writeJSON(w, http.StatusOK, map[string]any{"authenticator_id": enrollment.ID, "secret": string(seed), "algorithm": totpAlgorithm, "digits": totpDigits, "period": totpPeriodSecs})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticator_id": enrollment.ID, "secret": string(seed), "algorithm": totpAlgorithm, "digits": totpDigits, "period": totpPeriodSecs, "uri": provisioningURI(enrollment.Account, seed, totpAlgorithm, totpDigits, totpPeriodSecs)})
 }
 
 func (h *securityHTTP) totpConfirm(w http.ResponseWriter, r *http.Request) {
@@ -432,6 +445,40 @@ func (h *securityHTTP) remove(w http.ResponseWriter, r *http.Request, revoke fun
 	}
 	h.b.ClearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]any{"signed_out": true})
+}
+
+// labelFault is fault for the calls that take an optional display label: a label that cannot be stored is a plain
+// input error (422 invalid_label, fixed code, nothing echoed), distinct from the single authority denial.
+func labelFault(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrAuthenticatorLabel) {
+		writeJSONError(w, http.StatusUnprocessableEntity, "invalid_label")
+		return
+	}
+	fault(w, err)
+}
+
+// rename sets the display label of one of the signed-in user's own authenticators (TOTP or security key). It sits behind
+// the same Browser boundary class as every factor change (fresh strong session, CSRF, origin), and the service applies the
+// freshness and ownership checks again inside the write. It changes a label only and returns it as stored.
+func (h *securityHTTP) rename(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AuthenticatorID string `json:"authenticator_id"`
+		Label           string `json:"label"`
+	}
+	session, ok := h.session(w, r)
+	if !ok {
+		return
+	}
+	if !decodeStrict(r, &body, false) || body.AuthenticatorID == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	label, err := h.s.l.RenameAuthenticator(r.Context(), session.Secret(), body.AuthenticatorID, body.Label)
+	if err != nil {
+		labelFault(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"label": label})
 }
 
 // ───────────────────────── recovery codes ─────────────────────────
@@ -653,13 +700,17 @@ func (h *securityHTTP) keyFinish(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, valid := decodeCeremony(r)
-	if !valid {
+	var body struct {
+		ID       string          `json:"id"`
+		Response json.RawMessage `json:"response"`
+		Label    string          `json:"label"`
+	}
+	if !decodeStrict(r, &body, false) || body.ID == "" || len(body.Response) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if err := h.s.w.FinishRegistration(r.Context(), session.Secret(), body.ID, body.Response); err != nil {
-		fault(w, err)
+	if err := h.s.w.FinishRegistrationNamed(r.Context(), session.Secret(), body.ID, body.Response, body.Label); err != nil {
+		labelFault(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

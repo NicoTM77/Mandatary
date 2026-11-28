@@ -57,6 +57,7 @@ func TestRestoreRecoveryOverHTTPEndsQuarantineAndIssuesNoSession(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	seed := decode(t, w)
+	assertEnrollmentQR(t, seed, recoveryTestUser)
 	en := Enrollment{ID: seed["authenticator_id"].(string), secret: seed["secret"].(string)}
 	e.advance(31 * time.Second)
 	if w = post("totp/confirm", `{"code":"`+enrollmentCode(t, en, e.clock.Now())+`"}`, cookie, csrf); w.Code != http.StatusNoContent {

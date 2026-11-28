@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Badge, Button, CodeField, Icon, Panel, PasswordField, SecretReveal, TextField, type StepItem } from '../ui';
+import { Alert, Badge, Button, CodeField, Icon, Panel, PasswordField, QrCode, SecretReveal, TextField, type StepItem } from '../ui';
 import { formatMinutes } from '../ui/format';
 import type { AccountFormValues, AddressRow, ProofState, SetupAccountProps, SetupAddressesProps, SetupClock, SetupCompleteProps, SetupExchangeProps, SetupPurpose, TotpEnrollmentProps } from './contract';
 import { Command, RejectionAlert, commonRejection, useRequiredForm, type Rejection } from './shared';
@@ -357,11 +357,20 @@ export function TotpEnrollment({ state, algorithmLabel, digits, periodSeconds, o
           value={state.seed}
           groupEvery={4}
           copyLabel="Copy key"
+          visual={state.uri ? <QrCode value={state.uri} label="QR code for your authenticator key. The same key is written out below, for entering by hand." /> : undefined}
+          valueCaption={state.uri ? 'Can’t scan? Enter this key instead' : undefined}
           intro={
-            <>
-              In your authenticator app choose “Enter a setup key” and paste this key. Type: time-based, {algorithmLabel}, {digits} digits, {periodSeconds}-second period. It disappears once your first code
-              is confirmed.
-            </>
+            state.uri ? (
+              <>
+                Scan the QR code with your authenticator app, or choose “Enter a setup key” and paste the key below. Both are the same key. Type: time-based, {algorithmLabel}, {digits} digits, {periodSeconds}-second
+                period. Neither can be shown again once your first code is confirmed.
+              </>
+            ) : (
+              <>
+                In your authenticator app choose “Enter a setup key” and paste this key. Type: time-based, {algorithmLabel}, {digits} digits, {periodSeconds}-second period. It disappears once your first code
+                is confirmed.
+              </>
+            )
           }
         />
       ) : null}

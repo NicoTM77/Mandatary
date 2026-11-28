@@ -86,8 +86,10 @@ func NewLifecycle(r *store.Repository, n NoticeSettings) (*Lifecycle, error) {
 // Enrollment is a reveal-once provisioning result, never factor/session evidence.
 // Formatting is redacted; only the protected ceremony may explicitly export it.
 type Enrollment struct {
-	ID     string
-	secret string
+	ID string
+	// Account is the sign-in name the authenticator app files this key under (the QR label). Not secret.
+	Account string
+	secret  string
 }
 
 func (Enrollment) String() string        { return "[REDACTED]" }
@@ -213,6 +215,20 @@ func liveFactor(c store.InstallationControl, a store.Authenticator, now int64) b
 }
 
 func (l *Lifecycle) BeginTOTP(ctx context.Context, session []byte, algorithm string) (Enrollment, error) {
+	return l.BeginTOTPNamed(ctx, session, algorithm, "")
+}
+
+// BeginTOTPNamed is BeginTOTP with an optional display label for the new authenticator (empty: unnamed). The label is
+// validated first (ErrAuthenticatorLabel) and stored with the PENDING row in the same transaction; it never affects
+// whether the enrollment is accepted, proven or activated.
+func (l *Lifecycle) BeginTOTPNamed(ctx context.Context, session []byte, algorithm, label string) (Enrollment, error) {
+	if label != "" {
+		clean, err := CleanAuthenticatorLabel(label)
+		if err != nil {
+			return Enrollment{}, err
+		}
+		label = clean
+	}
 	if algorithm != "SHA1" && algorithm != "SHA256" {
 		return Enrollment{}, ErrDenied
 	}
@@ -229,18 +245,25 @@ func (l *Lifecycle) BeginTOTP(ctx context.Context, session []byte, algorithm str
 	if e != nil {
 		return Enrollment{}, ErrDenied
 	}
+	account := ""
 	e = l.repo.Control(ctx, func(q *store.Queries) error {
 		now := l.now().Unix()
 		c, u, s, e := freshSession(ctx, q, session, now)
 		if e != nil {
 			return e
 		}
+		account = u.Username
 		addresses, e := activeAddresses(ctx, q, u.ID, c.AuthorityGeneration)
 		if e != nil || len(addresses) == 0 {
 			return ErrDenied
 		}
 		if e = q.CreatePendingTOTP(ctx, store.CreatePendingTOTPParams{ID: id, UserID: u.ID, CredentialGeneration: c.CredentialGeneration, CreatedAt: now, EncryptedSecret: encrypted, TotpAlgorithm: sql.NullString{String: algorithm, Valid: true}}); e != nil {
 			return e
+		}
+		if label != "" {
+			if e = q.PutTOTPLabel(ctx, store.PutTOTPLabelParams{AuthenticatorID: id, Label: label}); e != nil {
+				return e
+			}
 		}
 		expiry := now + 600
 		if expiry > s.ExpiresAt {
@@ -251,7 +274,7 @@ func (l *Lifecycle) BeginTOTP(ctx context.Context, session []byte, algorithm str
 	if e != nil {
 		return Enrollment{}, ErrDenied
 	}
-	return Enrollment{ID: id, secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(seed)}, nil
+	return Enrollment{ID: id, Account: account, secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(seed)}, nil
 }
 
 // loadTOTP never reenters Repository inside a Control callback. The owning

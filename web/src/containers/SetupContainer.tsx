@@ -196,7 +196,7 @@ export function SetupContainer({ api: injected }: { api?: SetupApi }) {
     setTotp({ kind: 'starting' });
     void api.beginTotp().then((result) => {
       if (!mounted.current) return;
-      if (result.ok) setTotp({ kind: 'seed_shown', seed: result.data.secret });
+      if (result.ok) setTotp({ kind: 'seed_shown', seed: result.data.secret, ...(result.data.uri ? { uri: result.data.uri } : {}) });
       else if (result.status === 401) endSession();
       // One enrolment per session: a refusal here means it was already begun and the seed cannot be shown again.
       else if (result.status === 403) setTotp({ kind: 'seed_lost' });
@@ -205,7 +205,7 @@ export function SetupContainer({ api: injected }: { api?: SetupApi }) {
   }
 
   function onConfirmTotp(code: string) {
-    setTotp((current) => (current.kind === 'seed_shown' || current.kind === 'rejected' ? { kind: 'confirming', seed: current.seed } : current));
+    setTotp((current) => (current.kind === 'seed_shown' || current.kind === 'rejected' ? { kind: 'confirming', seed: current.seed, ...(current.uri ? { uri: current.uri } : {}) } : current));
     void api.confirmTotp(code).then(async (result) => {
       if (!mounted.current) return;
       if (result.ok) {
@@ -214,7 +214,7 @@ export function SetupContainer({ api: injected }: { api?: SetupApi }) {
       } else if (result.status === 401) {
         endSession();
       } else {
-        setTotp((current) => (current.kind === 'confirming' ? { kind: 'rejected', reason: result.status === 403 ? 'wrong_code' : commonReason(result.status), seed: current.seed } : current));
+        setTotp((current) => (current.kind === 'confirming' ? { kind: 'rejected', reason: result.status === 403 ? 'wrong_code' : commonReason(result.status), seed: current.seed, ...(current.uri ? { uri: current.uri } : {}) } : current));
       }
     });
   }

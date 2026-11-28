@@ -12,7 +12,10 @@ rewriting. Both approved Go baselines run the generator and model tests.
 
 P1.03 adds [runtime pool/WAL/FULL and encryption](storage-repository.md).
 Archive import is P1.18 ([logical backup and restore](backup-restore.md); migration
-`00014` adds the local, non-importable `restore_reports`/`restore_manifest` tables).
+`00014` adds the local, non-importable `restore_reports`/`restore_manifest` tables;
+`00015` adds `totp_labels`, the owner's display name for a TOTP authenticator — presentation only, 1-80
+characters, one row per authenticator, removed with it; security keys keep theirs in
+`webauthn_credentials.label`).
 Authenticators, authorization and delivery remain their owning later P1 rows. A valid row is
 not proof of authenticated factors, a current generation, trusted UTC, an
 approved manifest, successful SMTP delivery or runtime self-verification.

@@ -3,9 +3,9 @@ import type { AccountApi } from '../api/account';
 import { commonReason, type ApiResult } from '../api/http';
 import { SecurityApi, type Inventory } from '../api/security';
 import { createCredential } from '../api/webauthn';
-import type { AddressListState, ManagedAddress, NoticeHealthView, RecoveryCodesState, TotpEnrollState, WebAuthnRegisterState } from '../screens/contract';
+import type { AddressListState, ManagedAddress, NoticeHealthView, RecoveryCodesState, RenameState, TotpEnrollState, WebAuthnRegisterState } from '../screens/contract';
 import { AddressManagement, NoticeHealth } from '../screens/notices';
-import { RecoveryCodes, SignInMethods } from '../screens/factors';
+import { nameProblem, RecoveryCodes, SignInMethods } from '../screens/factors';
 import { TotpEnrollment } from '../screens/setup';
 import { formatDate } from '../ui/format';
 import { Alert, Button, PageHeader, Skeleton } from '../ui';
@@ -29,6 +29,8 @@ import { StepUpGate, useStepUp } from './StepUpGate';
  */
 
 const TOTP_ALGORITHM_LABELS: Readonly<Record<string, string>> = { SHA256: 'SHA-256', SHA1: 'SHA-1' };
+
+const SERVER_NAME_PROBLEM = 'That name can’t be used. Use 1 to 80 letters, numbers, spaces or punctuation, without line breaks or control characters.';
 
 type Codes = { kind: 'idle' } | { kind: 'working' } | { kind: 'confirming' } | { kind: 'reveal'; codes: readonly string[] } | { kind: 'rejected'; reason: 'denied' | 'rate_limited' | 'unavailable' | 'invalid_request' };
 
@@ -64,6 +66,10 @@ function SecurityPage({ api, view, navigate, refresh }: SignedInContext) {
   const removalAsk = useRef(0);
   const [key, setKey] = useState<WebAuthnRegisterState>({ kind: 'idle' });
   const [codes, setCodes] = useState<Codes>({ kind: 'idle' });
+  // Names are non-secret display text. The draft being typed lives in the rename editor itself; only which row is open and where the save stands live here.
+  const [renaming, setRenaming] = useState<{ kind: 'totp' | 'webauthn'; id: string; state?: RenameState } | undefined>(undefined);
+  const [newNames, setNewNames] = useState({ totp: '', key: '' });
+  const [nameErrors, setNameErrors] = useState<{ totp?: string; key?: string }>({});
   const [addr, setAddr] = useState<AddressListState>({ kind: 'idle' });
   const pendingAddress = useRef({ id: '', address: '' });
 
@@ -116,16 +122,35 @@ function SecurityPage({ api, view, navigate, refresh }: SignedInContext) {
 
   // ───────────── authenticator app ─────────────
 
+  /** The optional name typed beside an Add button: '' when none, the trimmed text when it looks storable, null (with the message shown) when it does not. */
+  function enrollmentName(which: 'totp' | 'key'): string | null {
+    const text = (which === 'totp' ? newNames.totp : newNames.key).trim();
+    if (text === '') {
+      setNameErrors((errors) => ({ ...errors, [which]: undefined }));
+      return '';
+    }
+    const problem = nameProblem(text);
+    setNameErrors((errors) => ({ ...errors, [which]: problem }));
+    return problem ? null : text;
+  }
+
   function addTotp() {
+    const name = enrollmentName('totp');
+    if (name === null) return;
     setBanner(null);
     setTotp({ kind: 'starting' });
-    void sec.beginTotp().then((result) => {
+    void sec.beginTotp(name).then((result) => {
       if (result.ok) {
+        setNewNames((names) => ({ ...names, totp: '' }));
         setTotpMeta({ id: result.data.authenticatorId, algorithmLabel: TOTP_ALGORITHM_LABELS[result.data.algorithm] ?? result.data.algorithm, digits: result.data.digits, period: result.data.period });
-        setTotp({ kind: 'seed_shown', seed: result.data.seed });
+        setTotp({ kind: 'seed_shown', seed: result.data.seed, ...(result.data.uri ? { uri: result.data.uri } : {}) });
         return;
       }
       setTotp({ kind: 'not_started' });
+      if (!result.ok && result.status === 422 && result.code === 'invalid_label') {
+        setNameErrors((errors) => ({ ...errors, totp: SERVER_NAME_PROBLEM }));
+        return;
+      }
       const rest = route('Add an authenticator app', outcomeOf(result));
       if (rest) setBanner({ tone: 'danger', title: 'The authenticator app wasn’t added', body: 'Nothing was changed. Verify again or try again in a moment.' });
     });
@@ -133,8 +158,9 @@ function SecurityPage({ api, view, navigate, refresh }: SignedInContext) {
 
   function confirmTotp(code: string) {
     const seed = totp.kind === 'seed_shown' || totp.kind === 'confirming' || totp.kind === 'rejected' ? totp.seed : '';
+    const uri = totp.kind === 'seed_shown' || totp.kind === 'confirming' || totp.kind === 'rejected' ? totp.uri : undefined;
     if (seed === '') return;
-    setTotp({ kind: 'confirming', seed });
+    setTotp({ kind: 'confirming', seed, ...(uri ? { uri } : {}) });
     void sec.confirmTotp(totpMeta.id, code).then((result) => {
       if (result.ok) {
         setTotpMeta((meta) => ({ ...meta, id: '' }));
@@ -143,7 +169,7 @@ function SecurityPage({ api, view, navigate, refresh }: SignedInContext) {
         return;
       }
       const rest = route('Add an authenticator app', outcomeOf(result));
-      if (rest) setTotp({ kind: 'rejected', reason: rest.kind === 'common' ? rest.reason : 'wrong_code', seed });
+      if (rest) setTotp({ kind: 'rejected', reason: rest.kind === 'common' ? rest.reason : 'wrong_code', seed, ...(uri ? { uri } : {}) });
     });
   }
 
@@ -176,6 +202,8 @@ function SecurityPage({ api, view, navigate, refresh }: SignedInContext) {
   // ───────────── security key ─────────────
 
   function addKey() {
+    const name = enrollmentName('key');
+    if (name === null) return;
     setBanner(null);
     setKey({ kind: 'waiting' });
     void (async () => {
@@ -190,15 +218,43 @@ function SecurityPage({ api, view, navigate, refresh }: SignedInContext) {
         setKey({ kind: 'rejected', reason: created.reason });
         return;
       }
-      const finished = await sec.keyFinish(begun.data.id, created.response);
+      const finished = await sec.keyFinish(begun.data.id, created.response, name);
       if (finished.ok) {
+        setNewNames((names) => ({ ...names, key: '' }));
         setKey({ kind: 'registered' });
         load();
+        return;
+      }
+      if (finished.status === 422 && finished.code === 'invalid_label') {
+        // The server refuses the name BEFORE it consumes the ceremony, but the browser's credential is already made: start over with a new name.
+        setNameErrors((errors) => ({ ...errors, key: SERVER_NAME_PROBLEM }));
+        setKey({ kind: 'idle' });
         return;
       }
       const rest = route('Add a security key', outcomeOf(finished));
       setKey(rest ? { kind: 'rejected', reason: rest.kind === 'common' ? rest.reason : 'denied' } : { kind: 'idle' });
     })();
+  }
+
+  // ───────────── rename (display label only) ─────────────
+
+  function saveRename(kind: 'totp' | 'webauthn', id: string, label: string) {
+    setBanner(null);
+    setRenaming({ kind, id, state: { kind: 'saving' } });
+    void sec.renameAuthenticator(id, label).then((result) => {
+      if (result.ok) {
+        setRenaming(undefined);
+        load();
+        return;
+      }
+      if (result.status === 422 && result.code === 'invalid_label') {
+        setRenaming({ kind, id, state: { kind: 'rejected', reason: 'invalid_label' } });
+        return;
+      }
+      const rest = route('Rename a sign-in method', outcomeOf(result));
+      // A step-up opens the verification panel; the editor (and its draft) stays open so one more Save finishes the rename.
+      setRenaming({ kind, id, ...(rest ? { state: { kind: 'rejected', reason: rest.kind === 'common' ? rest.reason : 'denied' } satisfies RenameState } : {}) });
+    });
   }
 
   // ───────────── recovery codes ─────────────
@@ -362,8 +418,29 @@ function SecurityPage({ api, view, navigate, refresh }: SignedInContext) {
       {totp.kind !== 'not_started' ? <TotpEnrollment state={totp} algorithmLabel={totpMeta.algorithmLabel} digits={totpMeta.digits} periodSeconds={totpMeta.period} onBegin={addTotp} onConfirm={confirmTotp} /> : null}
       {key.kind !== 'idle' ? <WebAuthnRegister state={key} onSubmit={addKey} /> : null}
       <SignInMethods
-        totp={inv.totp.map((row, index) => ({ id: row.id, label: `Authenticator app ${index + 1}`, addedOn: formatDate(row.addedAt), status: row.status }))}
-        keys={inv.keys.map((row, index) => ({ id: row.id, name: `Security key ${index + 1}`, addedOn: formatDate(row.addedAt) }))}
+        totp={inv.totp.map((row, index) => ({ id: row.id, label: row.label || `Authenticator app ${index + 1}`, addedOn: formatDate(row.addedAt), status: row.status }))}
+        keys={inv.keys.map((row, index) => ({ id: row.id, name: row.label || `Security key ${index + 1}`, addedOn: formatDate(row.addedAt) }))}
+        renaming={renaming}
+        onStartRename={(kind, id) => {
+          setBanner(null);
+          setRenaming({ kind, id });
+        }}
+        onCancelRename={() => setRenaming(undefined)}
+        onSaveRename={saveRename}
+        naming={{
+          totp: newNames.totp,
+          key: newNames.key,
+          totpError: nameErrors.totp,
+          keyError: nameErrors.key,
+          onTotp: (name) => {
+            setNewNames((names) => ({ ...names, totp: name }));
+            setNameErrors((errors) => ({ ...errors, totp: undefined }));
+          },
+          onKey: (name) => {
+            setNewNames((names) => ({ ...names, key: name }));
+            setNameErrors((errors) => ({ ...errors, key: undefined }));
+          },
+        }}
         maxKeys={inv.maxKeys}
         keysSupported={inv.webauthnAvailable}
         confirmingRemoval={removal}

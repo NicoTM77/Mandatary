@@ -4,9 +4,11 @@ import { createHmac } from 'node:crypto';
 import https from 'node:https';
 import process from 'node:process';
 import { URL } from 'node:url';
+import jsQR from 'jsqr';
+import { engineName } from './engine.mjs';
 import { auditAccessibility } from './a11y-audit.mjs';
 
-/* global fetch, document, localStorage, sessionStorage, location */
+/* global fetch, document, localStorage, sessionStorage, location, atob, Blob, createImageBitmap, Image, MutationObserver, window, getComputedStyle */
 
 // Helpers for the admin UI browser tests (P1.16.3). Test-only. Everything here talks to the loopback
 // synthetic TLS fixture started by internal/auth/admin_ui_browser_test.go; nothing reaches the network,
@@ -78,6 +80,7 @@ const API_POST_SECURITY = new Set([
   '/api/v1/account/webauthn/register/begin',
   '/api/v1/account/webauthn/register/finish',
   '/api/v1/account/webauthn/remove',
+  '/api/v1/account/authenticators/rename',
   '/api/v1/account/addresses',
   '/api/v1/account/addresses/proof',
   '/api/v1/account/addresses/confirm',
@@ -258,6 +261,8 @@ export function cookieHeader(cookies, name) {
 
 // ───────────────────────── leakage scanning ─────────────────────────
 
+export const THEME_KEY = 'mandatary-theme';
+
 /** Surfaces where a secret must never appear: the DOM (text and attributes, also with whitespace removed), URL, title, storage. */
 export async function scanSurfaces(page, secrets, label) {
   const surfaces = await page.evaluate(() => {
@@ -278,9 +283,211 @@ export async function scanSurfaces(page, secrets, label) {
     assert.ok(secret && secret.length >= 8, 'canary must be long enough to be meaningful');
     for (const [index, surface] of flat.entries()) assert.ok(!surface.includes(secret), `${label}: a secret reached surface #${index}`);
   }
-  assert.equal(surfaces.local, '{}', `${label}: localStorage written`);
+  // The ONE thing the UI may keep in this browser is the theme choice (finding 3): a bare word under one key, never anything else.
+  const stored = JSON.parse(surfaces.local);
+  assert.deepEqual(
+    Object.keys(stored).filter((key) => key !== THEME_KEY),
+    [],
+    `${label}: localStorage holds something other than the theme choice`,
+  );
+  for (const [key, value] of Object.entries(stored)) assert.match(`${key}=${value}`, /^mandatary-theme=(system|light|dark)$/, `${label}: the stored theme choice is not a known word`);
   assert.equal(surfaces.session, '{}', `${label}: sessionStorage written`);
   assert.equal(surfaces.cookie, '', `${label}: a script-readable cookie exists`);
   // Every scanned page state is also audited for the serious/critical structural accessibility rules.
   await auditAccessibility(page, label);
+}
+
+// ───────────────────────── enrollment QR code (finding 1) ─────────────────────────
+
+/**
+ * Reads the enrollment QR code the way a phone does and returns the decoded text, or null when nothing scannable is there. Two reads must agree:
+ *
+ *  1. the DRAWN SYMBOL: the live element's own geometry (its path of dark runs on its white tile) is rasterised here and decoded, after checking
+ *     that the engine really paints it: it is visible, at a scannable size, not covered or clipped (a hit test at its centre reaches it) and its
+ *     computed fills are black on white in the current theme (no theme token can recolour a scan target);
+ *  2. the PIXELS the engine painted, where the engine allows it: an element screenshot decoded inside the page. WebKit's screenshot injects its own
+ *     stylesheet, which the product CSP (style-src 'self') refuses and logs; the CSP is not relaxed for that, so WebKit relies on (1) alone.
+ */
+export async function scanEnrollmentQr(page) {
+  const code = page.getByRole('img', { name: /QR code for your authenticator key/ });
+  await code.waitFor();
+  await code.scrollIntoViewIfNeeded();
+  const symbol = await code.evaluate((svg) => {
+    const rect = svg.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const style = getComputedStyle(svg);
+    return {
+      viewBox: svg.getAttribute('viewBox'),
+      path: svg.querySelector('path')?.getAttribute('d') ?? '',
+      width: rect.width,
+      height: rect.height,
+      reachable: hit === svg || svg.contains(hit),
+      shown: style.visibility === 'visible' && style.display !== 'none' && Number(style.opacity) === 1,
+      tile: getComputedStyle(svg.querySelector('rect')).fill,
+      modules: getComputedStyle(svg.querySelector('path')).fill,
+    };
+  });
+  assert.ok(symbol.width >= 150 && symbol.height >= 150, 'the QR code is drawn at a scannable size');
+  assert.ok(symbol.shown && symbol.reachable, 'the QR code is visible and not covered or clipped');
+  assert.equal(symbol.tile, 'rgb(255, 255, 255)', 'white tile in every theme');
+  assert.equal(symbol.modules, 'rgb(0, 0, 0)', 'black modules in every theme');
+  const size = Number(symbol.viewBox?.split(' ')[2]);
+  assert.ok(Number.isInteger(size) && size > 0, 'the symbol has a module grid');
+  const scale = 8;
+  const side = size * scale;
+  const pixels = new Uint8ClampedArray(side * side * 4).fill(255);
+  for (const run of symbol.path.matchAll(/M(\d+) (\d+)h(\d+)v1h-\d+z/g)) {
+    const [x, y, width] = [Number(run[1]), Number(run[2]), Number(run[3])];
+    for (let py = y * scale; py < (y + 1) * scale; py++) for (let px = x * scale; px < (x + width) * scale; px++) pixels.fill(0, (py * side + px) * 4, (py * side + px) * 4 + 3);
+  }
+  const drawn = jsQR(pixels, side, side)?.data ?? null;
+  if (engineName === 'webkit') return drawn;
+
+  const png = (await code.screenshot()).toString('base64');
+  const raster = await page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    return { width: bitmap.width, height: bitmap.height, data: Array.from(context.getImageData(0, 0, bitmap.width, bitmap.height).data) };
+  }, png);
+  const painted = jsQR(Uint8ClampedArray.from(raster.data), raster.width, raster.height)?.data ?? null;
+  assert.equal(painted, drawn, 'the painted pixels decode to the same text as the drawn symbol');
+  return painted;
+}
+
+/**
+ * Checks that a scanned provisioning URI and the written-out setup key are the SAME pending enrollment: one secret, the approved issuer,
+ * the account that is being set up, and the parameters the page states beside the key. Returns the parsed parameters (never log the secret).
+ */
+export function assertQrMatchesManualKey(scanned, manualKey, account) {
+  assert.ok(scanned, 'the enrollment QR code is scannable');
+  const uri = new URL(scanned);
+  assert.equal(uri.protocol, 'otpauth:');
+  assert.equal(uri.host, 'totp');
+  assert.equal(decodeURIComponent(uri.pathname), `/Mandatary:${account}`, 'issuer and account label');
+  assert.equal(uri.searchParams.get('issuer'), 'Mandatary');
+  assert.equal(uri.searchParams.get('secret'), manualKey, 'the QR code carries the very key shown for manual entry');
+  assert.equal(uri.searchParams.get('algorithm'), 'SHA256');
+  assert.equal(uri.searchParams.get('digits'), '6');
+  assert.equal(uri.searchParams.get('period'), '30');
+  assert.equal([...uri.searchParams.keys()].sort().join(','), 'algorithm,digits,issuer,period,secret', 'no other parameter');
+  return { algorithm: uri.searchParams.get('algorithm'), digits: 6, period: 30 };
+}
+
+// ───────────────────────── tab icon and theme persistence (findings 3 and 5) ─────────────────────────
+
+/** The icon links the document declares, and a direct fetch of each: right bytes, right type, never application HTML. */
+export async function assertTabIcon(page, origin, label) {
+  const links = await page.evaluate(() => Array.from(document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')).map((link) => ({ rel: link.rel, href: link.getAttribute('href'), type: link.type, sizes: link.getAttribute('sizes') })));
+  assert.ok(links.length >= 3, `${label}: the document declares its tab icons`);
+  const svg = links.find((link) => link.type === 'image/svg+xml');
+  assert.ok(svg && svg.href === '/assets/favicon.svg', `${label}: the vector icon is linked`);
+  for (const link of links) {
+    assert.ok(link.href?.startsWith('/assets/'), `${label}: icons are served from this origin`);
+    const response = await rawRequest(origin, { method: 'GET', path: link.href });
+    assert.equal(response.status, 200, `${label}: ${link.href}`);
+    const type = response.headers['content-type'] ?? '';
+    assert.match(type, /^image\/(svg\+xml|png)/, `${label}: ${link.href} content type`);
+    assert.doesNotMatch(type, /html/, `${label}: ${link.href} is not application HTML`);
+  }
+  // The icon the browser really loaded for the tab is the one declared (the engine decoded it: its natural size is known).
+  const loaded = await page.evaluate(async (href) => {
+    const image = new Image();
+    image.src = href;
+    await image.decode();
+    return { width: image.naturalWidth, height: image.naturalHeight };
+  }, svg.href);
+  assert.ok(loaded.width > 0 && loaded.height > 0, `${label}: the engine decoded the tab icon`);
+  const missing = await rawRequest(origin, { method: 'GET', path: '/assets/no-such-icon.svg' });
+  assert.equal(missing.status, 404, `${label}: a missing icon is a 404, not the application document`);
+  assert.doesNotMatch(missing.headers['content-type'] ?? '', /html/, `${label}: a missing icon is not HTML`);
+}
+
+/** What the person sees and the browser keeps for the theme: the resolved appearance, the stored choice and the button's accessible name. */
+export async function themeState(page) {
+  return page.evaluate((key) => ({ resolved: document.documentElement.dataset.theme, stored: localStorage.getItem(key), button: document.querySelector('button[title^="Theme: "]')?.getAttribute('title') ?? null }), THEME_KEY);
+}
+
+/**
+ * Finding 3, in a real browser: System -> Light -> Dark -> System; the choice survives sidebar navigation, a reload and a (simulated) browser
+ * restart; System follows the operating system's preference changes and an explicit choice does not; the saved choice is applied before the
+ * first paint (no frame ever shows the other theme). `navigate` moves to another page of the signed-in app through the sidebar.
+ * `reopen` returns a page of a NEW browser context carrying only what the browser keeps across a restart (its storage), signed out.
+ */
+export async function themePersistenceFlow(page, { scheme, navigate, reopen, screenshot }) {
+  const other = scheme === 'light' ? 'dark' : 'light';
+  const names = { system: 'Theme: System. Select to switch to Light.', light: 'Theme: Light. Select to switch to Dark.', dark: 'Theme: Dark. Select to switch to System.' };
+  const button = () => page.getByRole('button', { name: /^Theme: / });
+  const expectState = async (resolved, stored, name, label) => {
+    await page.waitForFunction((want) => document.documentElement.dataset.theme === want, resolved, { timeout: 5000 });
+    // The saved theme is applied before the application mounts; wait for the button too (a slower engine mounts later than it paints).
+    await button().waitFor({ timeout: 10000 });
+    const state = await themeState(page);
+    assert.deepEqual({ resolved: state.resolved, stored: state.stored, button: state.button }, { resolved, stored, button: name }, label);
+    assert.equal(await button().getAttribute('title'), name, `${label}: tooltip`);
+    assert.equal(await button().innerText().then((text) => text.split('\n')[0]), `Theme: ${name.slice(7, name.indexOf('.'))}`, `${label}: visible mode`);
+  };
+
+  // Default: no saved choice means System, which follows the browser's colour scheme.
+  await expectState(scheme, null, names.system, 'default is System');
+  // System -> Light -> Dark -> System, and the stored value is the CHOICE, not the resolved appearance.
+  await button().click();
+  await expectState('light', 'light', names.light, 'after the first click');
+  await screenshot?.(page, 'theme-light');
+  // Navigating through the sidebar must not reset it (the reported defect: system dark -> light -> Agent tokens -> back to dark).
+  await navigate(page);
+  await expectState('light', 'light', names.light, 'after sidebar navigation');
+  // Reload keeps it, and the very first thing painted is the saved theme (a recorder started before any page script saw no other value).
+  await page.context().addInitScript(() => {
+    window.__themeSeen = [];
+    const record = () => window.__themeSeen.push(document.documentElement.dataset.theme ?? '(none)');
+    // Observed from the document itself: at this moment (before any page script) there is no <html> element yet.
+    new MutationObserver(record).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-theme'] });
+  });
+  await page.reload();
+  await expectState('light', 'light', names.light, 'after reload');
+  const seen = await page.evaluate(() => window.__themeSeen);
+  assert.ok(seen.length > 0 && seen.every((value) => value === 'light'), `no frame showed another theme before or after the first paint; saw ${JSON.stringify(seen)}`);
+  await button().click();
+  await expectState('dark', 'dark', names.dark, 'after the second click');
+  await navigate(page);
+  await expectState('dark', 'dark', names.dark, 'dark after sidebar navigation');
+  await screenshot?.(page, 'theme-dark');
+  await button().click();
+  await expectState(scheme, 'system', names.system, 'back to System');
+
+  // System follows the operating system; an explicit choice does not.
+  await page.emulateMedia({ colorScheme: other });
+  await expectState(other, 'system', names.system, 'System follows an OS change');
+  await page.emulateMedia({ colorScheme: scheme });
+  await expectState(scheme, 'system', names.system, 'System follows the OS back');
+  await button().click(); // Light
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expectState('light', 'light', names.light, 'explicit Light ignores the OS');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await button().click(); // Dark
+  await expectState('dark', 'dark', names.dark, 'explicit Dark ignores the OS');
+  await page.emulateMedia({ colorScheme: scheme });
+
+  // A browser restart (new context, same storage) keeps the explicit choice on the sign-in page too, before any script of the app runs.
+  const fresh = await reopen();
+  await fresh.goto(new URL('/login', page.url()).href);
+  await fresh.waitForFunction(() => document.querySelector('button[title^="Theme: "]') !== null);
+  const restarted = await themeState(fresh);
+  assert.deepEqual({ resolved: restarted.resolved, stored: restarted.stored }, { resolved: 'dark', stored: 'dark' }, 'the choice survives a browser restart');
+  await fresh.context().close();
+
+  // Invalid or unreadable storage falls back to System without breaking the page.
+  await page.evaluate((key) => localStorage.setItem(key, 'sepia'), THEME_KEY);
+  await page.reload();
+  await expectState(scheme, 'sepia', names.system, 'an unknown saved value is treated as System'); // the value is left alone until the person chooses
+  await button().click();
+  await expectState('light', 'light', names.light, 'a choice replaces an invalid value');
+  await page.evaluate((key) => localStorage.removeItem(key), THEME_KEY);
+  await page.reload();
+  await expectState(scheme, null, names.system, 'a cleared choice is System again');
 }

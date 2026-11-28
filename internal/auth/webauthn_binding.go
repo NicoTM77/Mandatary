@@ -204,10 +204,23 @@ func flagInt(v bool) sql.NullInt64 {
 }
 
 func (w *WebAuthnService) FinishRegistration(ctx context.Context, session []byte, id string, response []byte) error {
-	return w.finishRegistration(ctx, session, id, response, false)
+	return w.finishRegistration(ctx, session, id, response, false, "")
 }
 
-func (w *WebAuthnService) finishRegistration(ctx context.Context, session []byte, id string, response []byte, recovered bool) error {
+// FinishRegistrationNamed is FinishRegistration with an optional display label for the new key (empty: unnamed). An
+// invalid label is refused (ErrAuthenticatorLabel) BEFORE the ceremony is touched, so a typo cannot consume it.
+func (w *WebAuthnService) FinishRegistrationNamed(ctx context.Context, session []byte, id string, response []byte, label string) error {
+	if label != "" {
+		clean, err := CleanAuthenticatorLabel(label)
+		if err != nil {
+			return err
+		}
+		label = clean
+	}
+	return w.finishRegistration(ctx, session, id, response, false, label)
+}
+
+func (w *WebAuthnService) finishRegistration(ctx context.Context, session []byte, id string, response []byte, recovered bool, label string) error {
 	if ctx.Err() != nil || len(response) > 32768 || !admitWebAuthn() {
 		return ErrDenied
 	}
@@ -254,6 +267,10 @@ func (w *WebAuthnService) finishRegistration(ctx context.Context, session []byte
 		return ErrDenied
 	}
 	defer clear(plain)
+	keyLabel := defaultSecurityKeyLabel
+	if label != "" {
+		keyLabel = label
+	}
 	envelope, e := l.repo.EncryptSecret("webauthn-credential", id, plain)
 	if e != nil {
 		return ErrDenied
@@ -291,7 +308,7 @@ func (w *WebAuthnService) finishRegistration(ctx context.Context, session []byte
 		if e = q.CreateWebAuthnAuthenticator(ctx, store.CreateWebAuthnAuthenticatorParams{ID: id, UserID: u.ID, CredentialGeneration: c.CredentialGeneration, CreatedAt: now, BoundAt: nullable(now), ChangedAt: nullable(now), PublicKey: credential.PublicKey, ExternalCredentialID: credential.ID, SignCount: nullable(int64(credential.Authenticator.SignCount)), BackupEligible: flagInt(credential.Flags.BackupEligible), BackupState: flagInt(credential.Flags.BackupState)}); e != nil {
 			return e
 		}
-		if e = q.PutWebAuthnKeyRecord(ctx, store.PutWebAuthnKeyRecordParams{AuthenticatorID: id, Label: "Security key", Envelope: envelope}); e != nil {
+		if e = q.PutWebAuthnKeyRecord(ctx, store.PutWebAuthnKeyRecordParams{AuthenticatorID: id, Label: keyLabel, Envelope: envelope}); e != nil {
 			return e
 		}
 		if recovered {

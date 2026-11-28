@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { inventory, rules, rulesData, rulesDataEmpty, rulesDataUnverified } from '../../gallery/policyFixtures';
 import { ThemeProvider } from '../../theme';
-import type { RulesScreenProps } from './contract';
+import type { InventoryRow, RulesScreenProps } from './contract';
 import { RulesScreen, needsAttention, ruleConsequence } from './rules';
 import { EMPTY_SELECTOR, selectorKey } from './selector';
 
@@ -476,6 +476,113 @@ test('starting from a running container fills its name and Compose labels, and o
   expect((within(form).getByLabelText('Compose project') as HTMLInputElement).value).toBe('sample-shop');
   expect((within(form).getByLabelText('Compose service') as HTMLInputElement).value).toBe('edge');
   expect((within(form).getByText('Identity checks (recommended)').closest('details') as HTMLDetailsElement).open).toBe(true);
+});
+
+// Pre-Phase-2 correction (finding 4): a non-Compose container fills its image check from its current reference; a Compose container keeps filling only
+// project and service; switching containers never leaves the earlier container's guardrails behind.
+const CACHE: InventoryRow = { name: 'sample-cache', shortId: 'e5e5e5e5e5e5', image: 'redis:7.4-alpine', running: true };
+const withInventory = (rows: readonly InventoryRow[]): Partial<RulesScreenProps> => ({ load: { kind: 'ready', data: { ...rulesData, inventory: rows } } });
+
+function identity(form: ReturnType<typeof within>) {
+  return {
+    name: (form.getByLabelText('Container name') as HTMLInputElement).value,
+    project: (form.getByLabelText('Compose project') as HTMLInputElement).value,
+    service: (form.getByLabelText('Compose service') as HTMLInputElement).value,
+    image: (form.getByLabelText('Image pattern') as HTMLInputElement).value,
+    pinnedId: (form.getByLabelText('Pin to one container ID') as HTMLInputElement).value,
+    digest: (form.getByLabelText('Pin to one image digest') as HTMLInputElement).value,
+  };
+}
+
+test('a non-Compose container fills its image pattern with its current reference exactly, and opens the identity checks', () => {
+  openEditor();
+  const form = within(screen.getByRole('form', { name: 'Add a rule' }));
+  fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: 'sample-db' } });
+  expect(identity(form)).toEqual({ name: 'sample-db', project: '', service: '', image: 'registry.example.invalid/sample/db:16', pinnedId: '', digest: '' });
+  expect((form.getByText('Identity checks (recommended)').closest('details') as HTMLDetailsElement).open).toBe(true);
+  // Exact reference: no wildcard is invented and no digest is substituted.
+  expect(identity(form).image).not.toMatch(/[*?[]/);
+  expect(identity(form).digest).toBe('');
+});
+
+test('the picker says what it filled, that a different tag needs a rule update, and that a mutable tag is not a digest pin', () => {
+  openEditor();
+  const form = within(screen.getByRole('form', { name: 'Add a rule' }));
+  fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: 'sample-db' } });
+  expect(form.getByText(/Filled from sample-db: its image reference, exactly as it is now/)).toBeTruthy();
+  expect(form.getByText(/a different tag of this one, won’t match until you update the rule/)).toBeTruthy();
+  expect(form.getByText(/A tag such as :latest can be re-pointed to a different image, so it is not a digest pin/)).toBeTruthy();
+  expect(form.queryByText(/This replaced/)).toBeNull(); // nothing was there before
+});
+
+test('Compose, then non-Compose, then another container, then Compose again: every step replaces the last, nothing carries over', () => {
+  openEditor(withInventory([...inventory, CACHE]));
+  const form = within(screen.getByRole('form', { name: 'Add a rule' }));
+  const pick = (name: string) => fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: name } });
+
+  pick('sample-edge-proxy'); // Compose: project and service only, no image
+  expect(identity(form)).toEqual({ name: 'sample-edge-proxy', project: 'sample-shop', service: 'edge', image: '', pinnedId: '', digest: '' });
+
+  pick('sample-db'); // non-Compose: the Compose labels are gone, the image is filled
+  expect(identity(form)).toEqual({ name: 'sample-db', project: '', service: '', image: 'registry.example.invalid/sample/db:16', pinnedId: '', digest: '' });
+  expect(form.getByText(/This replaced the name and identity checks that were there/)).toBeTruthy();
+
+  pick('sample-cache'); // another non-Compose container: the earlier image is replaced, not kept or merged
+  expect(identity(form)).toEqual({ name: 'sample-cache', project: '', service: '', image: 'redis:7.4-alpine', pinnedId: '', digest: '' });
+
+  pick('sample-billing-worker'); // Compose again: the earlier image is cleared
+  expect(identity(form)).toEqual({ name: 'sample-billing-worker', project: 'sample-shop', service: 'billing', image: '', pinnedId: '', digest: '' });
+  expect(form.getByText(/Filled from sample-billing-worker: its Compose project and service/)).toBeTruthy();
+  expect(form.queryByText(/its image reference/)).toBeNull();
+});
+
+test('a pin or a pattern setting typed for the earlier container is cleared when another container is chosen, and the note says so', () => {
+  openEditor();
+  const form = within(screen.getByRole('form', { name: 'Add a rule' }));
+  fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: 'sample-db' } });
+  fireEvent.change(form.getByLabelText('Pin to one container ID'), { target: { value: 'a'.repeat(64) } });
+  fireEvent.change(form.getByLabelText('Pin to one image digest'), { target: { value: `sha256:${'b'.repeat(64)}` } });
+  fireEvent.click(form.getByLabelText(/^Match as a pattern/));
+  fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: 'sample-edge-proxy' } });
+  expect(identity(form)).toEqual({ name: 'sample-edge-proxy', project: 'sample-shop', service: 'edge', image: '', pinnedId: '', digest: '' });
+  expect((form.getByLabelText(/^Match as a pattern/) as HTMLInputElement).checked).toBe(false);
+  expect(form.getByText(/This replaced the name and identity checks that were there/)).toBeTruthy();
+});
+
+test('the filled image pattern stays editable and the description ends once a filled field is edited by hand', () => {
+  const onSubmit = vi.fn();
+  openEditor({ onSubmit });
+  const form = within(screen.getByRole('form', { name: 'Add a rule' }));
+  fireEvent.change(form.getByLabelText('Agent'), { target: { value: 'a-ci' } });
+  fireEvent.click(form.getByLabelText(/^Read logs/));
+  fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: 'sample-db' } });
+  expect(form.getByText(/Filled from sample-db/)).toBeTruthy();
+  fireEvent.change(form.getByLabelText('Image pattern'), { target: { value: 'registry.example.invalid/sample/db:*' } });
+  expect(form.queryByText(/Filled from sample-db/)).toBeNull(); // no stale claim about what is on screen
+  fireEvent.submit(screen.getByRole('form', { name: 'Add a rule' }));
+  expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ selector: { ...EMPTY_SELECTOR, containerName: 'sample-db', imagePattern: 'registry.example.invalid/sample/db:*' } });
+});
+
+test('a saved non-Compose rule carries exactly the filled image and no Compose or pin fields', () => {
+  const onSubmit = vi.fn();
+  openEditor({ onSubmit });
+  const form = within(screen.getByRole('form', { name: 'Add a rule' }));
+  fireEvent.change(form.getByLabelText('Agent'), { target: { value: 'a-ci' } });
+  fireEvent.click(form.getByLabelText(/^Read logs/));
+  fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: 'sample-db' } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Add a rule' }));
+  expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+    subject: { kind: 'agent', id: 'a-ci' },
+    selector: { containerName: 'sample-db', nameIsPattern: false, composeProject: '', composeService: '', imagePattern: 'registry.example.invalid/sample/db:16', pinnedContainerId: '', pinnedImageDigest: '' },
+  });
+});
+
+test('a container that reports no image fills nothing for the image check and says so', () => {
+  openEditor(withInventory([{ name: 'sample-odd', shortId: 'f6f6f6f6f6f6', image: '', running: true }]));
+  const form = within(screen.getByRole('form', { name: 'Add a rule' }));
+  fireEvent.change(form.getByLabelText('Start from a running container'), { target: { value: 'sample-odd' } });
+  expect(identity(form)).toEqual({ name: 'sample-odd', project: '', service: '', image: '', pinnedId: '', digest: '' });
+  expect(form.getByText(/it reports no image reference, so no image check was added/)).toBeTruthy();
 });
 
 test('a disclosure the person opened stays open when a field inside it is emptied again', () => {

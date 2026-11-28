@@ -33,3 +33,10 @@ UPDATE authenticators SET sign_count=sqlc.arg(sign_count),backup_state=sqlc.arg(
 UPDATE authenticators SET failed_attempts=failed_attempts+1,state=CASE WHEN failed_attempts+1>=retry_ceiling THEN 'disabled' ELSE state END,
 changed_at=CASE WHEN failed_attempts+1>=retry_ceiling THEN sqlc.arg(now) ELSE changed_at END,next_attempt_at=sqlc.arg(next_attempt_at)
 WHERE id=sqlc.arg(id) AND kind='webauthn' AND state='active' AND failed_attempts<retry_ceiling;
+
+-- Rename of a security key's display label only: the envelope, public key, counter and assurance are untouched.
+-- name: UpdateWebAuthnLabel :execrows
+UPDATE webauthn_credentials SET label=? WHERE authenticator_id=?;
+
+-- name: ListUserWebAuthnLabels :many
+SELECT w.authenticator_id, w.label FROM webauthn_credentials w JOIN authenticators a ON a.id=w.authenticator_id WHERE a.user_id=?;

@@ -237,7 +237,7 @@ func (h *recoveryHTTP) totpBegin(w http.ResponseWriter, r *http.Request, secret 
 	}
 	seed := enrollment.ExportOnce()
 	defer clear(seed)
-	writeJSON(w, http.StatusOK, map[string]any{"authenticator_id": enrollment.ID, "secret": string(seed), "algorithm": totpAlgorithm, "digits": totpDigits, "period": totpPeriodSecs})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticator_id": enrollment.ID, "secret": string(seed), "algorithm": totpAlgorithm, "digits": totpDigits, "period": totpPeriodSecs, "uri": provisioningURI(enrollment.Account, seed, totpAlgorithm, totpDigits, totpPeriodSecs)})
 }
 
 func (h *recoveryHTTP) totpConfirm(w http.ResponseWriter, r *http.Request, secret []byte, _ recoveryView) {

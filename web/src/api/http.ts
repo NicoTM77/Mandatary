@@ -54,6 +54,11 @@ export interface RequestOptions<T> {
   timeoutMs?: number;
 }
 
+/** The key URI of a TOTP enrollment, as the server writes it: `otpauth://totp/...`, printable ASCII only, bounded. Anything else is dropped (no QR). */
+export function isKeyUri(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 512 && /^otpauth:\/\/totp\/[\x21-\x7e]+$/.test(value);
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

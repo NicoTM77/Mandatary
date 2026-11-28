@@ -1,6 +1,6 @@
-import { useId } from 'react';
-import { Alert, Badge, Button, CodeField, Icon, Panel, PasswordField, SecretReveal, TextField } from '../ui';
-import type { RecoveryCodesProps, RestrictedRecoveryProps, SignInMethodsProps, WebAuthnRegisterProps } from './contract';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Alert, Badge, Button, CodeField, Icon, Panel, PasswordField, SecretReveal, TextField, useAutoFocus } from '../ui';
+import type { RecoveryCodesProps, RenameState, RestrictedRecoveryProps, SignInMethodsProps, WebAuthnRegisterProps } from './contract';
 import { Command, RejectionAlert, commonRejection, useRequiredForm, type Rejection } from './shared';
 import { TotpEnrollment } from './setup';
 import { removalConsequence, removalWarning } from './removal';
@@ -55,7 +55,118 @@ function RemoveConfirm({ label, busy, warning, check, onCancel, onConfirm }: { l
   );
 }
 
-export function SignInMethods({ totp, keys, maxKeys, keysSupported = true, confirmingRemoval, removing = false, recoveryRemaining = 0, removalCheck = 'fresh', onAddTotp, onAddKey, onAskRemove, onCancelRemove, onConfirmRemove }: SignInMethodsProps) {
+/** The longest saved name (characters); the server enforces the same bound and every other rule. */
+export const MAX_NAME = 80;
+
+/** Inline hints only: the server validates again and its verdict wins. Returns a message, or undefined when the text looks storable. */
+export function nameProblem(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (trimmed === '') return 'Enter a name.';
+  if ([...trimmed].length > MAX_NAME) return `Use at most ${MAX_NAME} characters.`;
+  // Same families the server refuses: control, separator, format (zero-width, direction) and private-use characters.
+  // eslint-disable-next-line no-control-regex -- the point of the check
+  if (/[\u0000-\u001f\u007f-\u009f\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u2064\u2066-\u206f\u3000\ue000-\uf8ff\ufeff\ufff9-\ufffb]/u.test(trimmed)) return 'Remove line breaks, special spaces and control characters.';
+  return undefined;
+}
+
+function renameRejection(state: Extract<RenameState, { kind: 'rejected' }>): string {
+  switch (state.reason) {
+    case 'invalid_label':
+      return 'That name can’t be used. Use 1 to 80 letters, numbers, spaces or punctuation, without line breaks or control characters.';
+    case 'denied':
+      return 'The name wasn’t saved. Verify again and save once more, or reload the page: this method may have been removed.';
+    case 'rate_limited':
+      return 'Too many attempts. Wait a moment and try again.';
+    case 'unavailable':
+      return 'Mandatary couldn’t save the name just now. Nothing was changed. Try again in a moment.';
+    default:
+      return 'The name wasn’t saved. Nothing was changed.';
+  }
+}
+
+/**
+ * Inline rename of one registration: a text field, Save and Cancel. Cancel (or Escape) leaves the saved name exactly as it was; Save sends the
+ * trimmed text once. It renames the label shown in Mandatary only: the key or app itself, and what your authenticator app calls it, are not touched.
+ * The draft is local to this editor, so a step-up in between (the page asks you to verify again) does not lose it.
+ */
+function RenameEditor({ current, state, onSave, onCancel }: { current: string; state?: RenameState; onSave: (label: string) => void; onCancel: () => void }) {
+  const [draft, setDraft] = useState(current);
+  const [problem, setProblem] = useState<string | undefined>(undefined);
+  const input = useRef<HTMLInputElement>(null);
+  const autoFocus = useAutoFocus();
+  const saving = state?.kind === 'saving';
+  useEffect(() => {
+    if (autoFocus) {
+      input.current?.focus();
+      input.current?.select();
+    }
+  }, [autoFocus]);
+  const serverProblem = state?.kind === 'rejected' ? renameRejection(state) : undefined;
+  return (
+    <form
+      aria-label="Rename"
+      noValidate
+      className="mt-3 rounded-control border border-line-strong bg-sunken p-3.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (saving) return;
+        const found = nameProblem(draft);
+        setProblem(found);
+        if (!found) onSave(draft.trim());
+        else input.current?.focus();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !saving) {
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <TextField
+        ref={input}
+        name="name"
+        label="Name"
+        value={draft}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setProblem(undefined);
+        }}
+        error={problem ?? serverProblem}
+        hint="Shown only in Mandatary: on this page and when you choose which app to sign in with. It doesn’t rename anything inside your authenticator app or on the key itself."
+        autoComplete="off"
+        spellCheck={false}
+        readOnly={saving}
+        className="max-w-md"
+      />
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button type="submit" busy={saving} busyLabel="Saving…">
+          Save name
+        </Button>
+        <Button variant="secondary" onClick={onCancel} disabled={saving}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** Keeps focus where a keyboard user left it: back on the row's Rename button once its editor closes. */
+function RenameButton({ label, editing, onClick }: { label: string; editing: boolean; onClick: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const was = useRef(editing);
+  const autoFocus = useAutoFocus();
+  useEffect(() => {
+    if (was.current && !editing && autoFocus) ref.current?.focus();
+    was.current = editing;
+  }, [editing, autoFocus]);
+  return (
+    <Button ref={ref} variant="secondary" icon="edit" onClick={onClick} aria-label={`Rename ${label}`} aria-expanded={editing}>
+      Rename
+    </Button>
+  );
+}
+
+export function SignInMethods({ totp, keys, maxKeys, keysSupported = true, confirmingRemoval, removing = false, recoveryRemaining = 0, removalCheck = 'fresh', renaming, naming, onStartRename, onCancelRename, onSaveRename, onAddTotp, onAddKey, onAskRemove, onCancelRemove, onConfirmRemove }: SignInMethodsProps) {
   const prefix = useId();
   const totpHeading = `${prefix}-totp`;
   const keysHeading = `${prefix}-keys`;
@@ -72,6 +183,19 @@ export function SignInMethods({ totp, keys, maxKeys, keysSupported = true, confi
             Add authenticator app
           </Button>
         </div>
+        {naming ? (
+          <TextField
+            name="new-authenticator-name"
+            label="Name for the next authenticator app (optional)"
+            value={naming.totp}
+            onChange={(event) => naming.onTotp(event.target.value)}
+            error={naming.totpError}
+            hint="For example “Phone”. You can rename it later."
+            autoComplete="off"
+            spellCheck={false}
+            className="mt-3 max-w-md"
+          />
+        ) : null}
         {totp.length === 0 ? (
           <p className="mt-2 text-sm text-muted">No authenticator app yet.</p>
         ) : (
@@ -80,16 +204,20 @@ export function SignInMethods({ totp, keys, maxKeys, keysSupported = true, confi
               <li key={row.id} className="py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="font-medium">{row.label}</p>
+                    <p className="break-words font-medium">{row.label}</p>
                     <p className="text-sm text-muted">Added {row.addedOn}</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {row.status === 'disabled' ? <Badge tone="danger" icon="alert">Disabled after too many failed codes</Badge> : <Badge tone="success" icon="check">Active</Badge>}
+                    {onStartRename ? <RenameButton label={row.label} editing={renaming?.kind === 'totp' && renaming.id === row.id} onClick={() => onStartRename('totp', row.id)} /> : null}
                     <Button variant="danger" onClick={() => onAskRemove('totp', row.id)} aria-label={`Remove ${row.label}`}>
                       Remove
                     </Button>
                   </div>
                 </div>
+                {renaming?.kind === 'totp' && renaming.id === row.id && onSaveRename && onCancelRename ? (
+                  <RenameEditor current={row.label} state={renaming.state} onSave={(label) => onSaveRename('totp', row.id, label)} onCancel={onCancelRename} />
+                ) : null}
                 {confirmingRemoval?.kind === 'totp' && confirmingRemoval.id === row.id ? <RemoveConfirm label={row.label} busy={removing} warning={warningFor('totp', row.id)} check={removalCheck} onCancel={onCancelRemove} onConfirm={onConfirmRemove} /> : null}
               </li>
             ))}
@@ -107,6 +235,19 @@ export function SignInMethods({ totp, keys, maxKeys, keysSupported = true, confi
         </div>
         {!keysSupported ? <p className="mt-2 text-sm text-muted">Security keys aren’t available on this installation: its public address can’t be used as a security-key identity.</p> : null}
         {keysSupported && keys.length >= maxKeys ? <p className="mt-2 text-sm text-muted">You’ve reached the limit of {maxKeys} keys. Remove one to add another.</p> : null}
+        {naming && keysSupported ? (
+          <TextField
+            name="new-key-name"
+            label="Name for the next security key (optional)"
+            value={naming.key}
+            onChange={(event) => naming.onKey(event.target.value)}
+            error={naming.keyError}
+            hint="For example “Desk key”. You can rename it later."
+            autoComplete="off"
+            spellCheck={false}
+            className="mt-3 max-w-md"
+          />
+        ) : null}
         {keys.length === 0 ? (
           <p className="mt-2 text-sm text-muted">No security keys yet. Keys resist phishing and are the strongest option.</p>
         ) : (
@@ -118,10 +259,16 @@ export function SignInMethods({ totp, keys, maxKeys, keysSupported = true, confi
                     <p className="break-words font-medium">{row.name}</p>
                     <p className="text-sm text-muted">Added {row.addedOn}</p>
                   </div>
-                  <Button variant="danger" onClick={() => onAskRemove('webauthn', row.id)} aria-label={`Remove ${row.name}`}>
-                    Remove
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onStartRename ? <RenameButton label={row.name} editing={renaming?.kind === 'webauthn' && renaming.id === row.id} onClick={() => onStartRename('webauthn', row.id)} /> : null}
+                    <Button variant="danger" onClick={() => onAskRemove('webauthn', row.id)} aria-label={`Remove ${row.name}`}>
+                      Remove
+                    </Button>
+                  </div>
                 </div>
+                {renaming?.kind === 'webauthn' && renaming.id === row.id && onSaveRename && onCancelRename ? (
+                  <RenameEditor current={row.name} state={renaming.state} onSave={(label) => onSaveRename('webauthn', row.id, label)} onCancel={onCancelRename} />
+                ) : null}
                 {confirmingRemoval?.kind === 'webauthn' && confirmingRemoval.id === row.id ? <RemoveConfirm label={row.name} busy={removing} warning={warningFor('webauthn', row.id)} check={removalCheck} onCancel={onCancelRemove} onConfirm={onConfirmRemove} /> : null}
               </li>
             ))}

@@ -189,6 +189,7 @@ func TestRecoveryHTTPSavedCodeThenReplacementAuthenticator(t *testing.T) {
 	if rec.Code != http.StatusOK || begun["secret"] == "" || begun["authenticator_id"] == "" {
 		t.Fatalf("begin: %d %s", rec.Code, rec.Body.String())
 	}
+	assertEnrollmentQR(t, begun, "synthetic-user") // the recovery enrollment QR: same pending enrollment, the recovered account
 	// One replacement per capability.
 	if again := h.capDo(capCall{method: "POST", path: RecoveryTOTPPath, cookies: []*http.Cookie{capability}, csrf: start.CSRF, body: "{}"}); again.Code != http.StatusForbidden {
 		t.Fatalf("a second replacement was begun: %d", again.Code)

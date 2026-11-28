@@ -145,7 +145,7 @@ export function LoginContainer({ api: injected, navigate = defaultNavigate }: { 
           next={next}
           method={method}
           state={factor}
-          totpFactors={totpFactors.map((candidate, index) => ({ id: candidate.id, label: `Authenticator app ${index + 1}` }))}
+          totpFactors={totpFactors.map((candidate, index) => ({ id: candidate.id, label: candidate.label || `Authenticator app ${index + 1}` }))}
           onChooseMethod={(chosen) => {
             setMethod(chosen);
             setFactor({ kind: 'idle' });
