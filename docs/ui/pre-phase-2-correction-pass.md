@@ -107,5 +107,5 @@ See [authenticator-lifecycle.md](../authenticator-lifecycle.md#display-labels-pr
 
 * Playwright's Chromium, Firefox and WebKit are not branded Chrome, Edge or Safari, and a headless engine has no tab strip: the icon's pixels in a real tab, the OS "dark tab strip" appearance, real authenticator apps scanning the code and real password managers were not exercised.
 * `uqr` renders the symbol with error correction level M; a very long account name only increases the symbol size (the URI is bounded at 512 characters by the client check).
-* A rename needs a recent verification like every authenticator change; the label of a removed authenticator disappears with it (`ON DELETE CASCADE`); a backup/restore carries labels with the database (schema version 15, `backup-restore.md`).
+* A rename needs a recent verification like every authenticator change; the label of a removed authenticator disappears with it (`ON DELETE CASCADE`); a logical backup does NOT carry `totp_labels` (the archive lists no such table, `backup-restore.md`) and a restored security key gets the label `restored`; restored authenticators stay quarantined until the person re-verifies, so a person names them again after recovery.
 * The server still never stores or logs the URI: it exists only in the begin response, exactly like the secret.
