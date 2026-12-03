@@ -73,6 +73,8 @@ type accountView struct {
 	password store.Authenticator
 	totp     map[string]store.Authenticator
 	keys     map[string]store.Authenticator
+	// labels are the owner's display names for registrations by authenticator ID (authenticator_label.go). Presentation only.
+	labels map[string]string
 }
 
 func loadAccount(ctx context.Context, q *store.Queries, c store.InstallationControl, userID string, now int64) (accountView, error) {
@@ -99,6 +101,9 @@ func loadAccount(ctx context.Context, q *store.Queries, c store.InstallationCont
 	}
 	v.floor = assuranceFloor(c, u, v.admin, all)
 	v.totp, v.keys = map[string]store.Authenticator{}, map[string]store.Authenticator{}
+	if v.labels, e = authenticatorLabels(ctx, q, u.ID); e != nil {
+		v.labels = map[string]string{}
+	}
 	for _, a := range all {
 		switch a.Kind {
 		case "password":

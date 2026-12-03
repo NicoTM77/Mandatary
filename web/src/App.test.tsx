@@ -35,17 +35,22 @@ test('the login view offers sign-in only', () => {
   expect(screen.queryByRole('link', { name: /containers|policy/i })).toBeNull();
 });
 
-test('switches between light and dark without storing credentials or fetching data', () => {
+test('cycles System, Light, Dark and stores only the theme choice, without fetching data', () => {
+  localStorage.clear();
   render(<App path="/somewhere-else" />);
-  // P1.16.1: the theme is now applied on <html> (scrollbars/controls follow it), not on <main>.
+  // P1.16.1: the theme is applied on <html> (scrollbars/controls follow it), not on <main>.
   const root = document.documentElement;
-  const button = screen.getByRole('button', { name: 'Use dark theme' });
+  expect(root.getAttribute('data-theme')).toBe('light'); // jsdom has no dark system preference
+  fireEvent.click(screen.getByRole('button', { name: 'Theme: System. Select to switch to Light.' }));
   expect(root.getAttribute('data-theme')).toBe('light');
-  fireEvent.click(button);
+  fireEvent.click(screen.getByRole('button', { name: 'Theme: Light. Select to switch to Dark.' }));
   expect(root.getAttribute('data-theme')).toBe('dark');
-  fireEvent.click(screen.getByRole('button', { name: 'Use light theme' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Theme: Dark. Select to switch to System.' }));
   expect(root.getAttribute('data-theme')).toBe('light');
-  expect(localStorage.length).toBe(0);
+  expect(screen.getByRole('button', { name: 'Theme: System. Select to switch to Light.' })).toBeTruthy();
+  // The theme choice is the only thing the application keeps in the browser (D-THEME-1 as amended).
+  expect(Object.keys(localStorage)).toEqual(['mandatary-theme']);
+  expect(localStorage.getItem('mandatary-theme')).toBe('system');
   expect(sessionStorage.length).toBe(0);
   expect(fetch).not.toHaveBeenCalled();
 });

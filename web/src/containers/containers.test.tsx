@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AccountApi } from '../api/account';
 import { SetupApi } from '../api/setup';
 import { ThemeProvider, type Theme } from '../theme';
+import { decodeRenderedQr } from '../ui/qrDecode';
 import { FakeServer, SESSION_CSRF, SETUP_CSRF, empty, json, requireCsrf, setupView } from './fakeServer';
 import { LoginContainer } from './LoginContainer';
 import { SessionHome } from './SessionHome';
@@ -12,6 +13,14 @@ import { SetupContainer } from './SetupContainer';
 // Synthetic canaries. None is shaped like a real credential, and none may appear anywhere below.
 const PASSWORD = 'synthetic-container-password-canary';
 const SEED = 'SYNTHETIC-SEED-CANARY-0001';
+// What the server writes in the begin response next to the secret (internal/auth/totp_uri.go): the Key URI of the SAME enrollment.
+const ENROLL_URI = `otpauth://totp/Mandatary:first-admin?algorithm=SHA256&digits=6&issuer=Mandatary&period=30&secret=${SEED}`;
+
+/** The enrollment QR code on screen, decoded the way a phone would read it; null when there is none. */
+function enrollmentQr(): string | null {
+  const svg = screen.queryByRole('img', { name: /QR code for your authenticator key/ });
+  return svg ? decodeRenderedQr(svg) : null;
+}
 const TOKEN = 'SYNTHETIC-SETUP-TOKEN-CANARY';
 const COOKIE = 'synthetic-cookie-canary';
 
@@ -118,7 +127,7 @@ function setupWorld(overrides: { purpose?: string; replacePassword?: boolean; se
       requireCsrf(request, SETUP_CSRF, () => {
         if (state.begun) return json(403, { error: 'denied' });
         state.begun = true;
-        return json(200, { authenticator_id: 'auth-1', secret: SEED, algorithm: 'SHA256', digits: 6, period: 30 });
+        return json(200, { authenticator_id: 'auth-1', secret: SEED, algorithm: 'SHA256', digits: 6, period: 30, uri: ENROLL_URI });
       }),
     )
     .route('POST', '/api/v1/setup/totp/confirm', (request) =>
@@ -164,14 +173,21 @@ describe.each(themes)('setup against the adapter contract (%s theme)', (theme) =
     click('Create authenticator key');
     await screen.findByText('Your authenticator key');
     expect(shownText()).toContain(SEED); // visible exactly while it must be shown (grouped by spaces on screen)
+    // Finding 1: the scannable QR sits beside the manual key and encodes the SAME enrollment (same secret, issuer, account, parameters).
+    expect(enrollmentQr()).toBe(ENROLL_URI);
+    expect(screen.getByText('Can’t scan? Enter this key instead')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy key' })).toBeTruthy();
     type('6-digit code', '000000');
     submit('Confirm authenticator code');
     await screen.findByText('That code didn’t match');
     expect(shownText()).toContain(SEED); // still shown so a retry is possible
+    expect(enrollmentQr()).toBe(ENROLL_URI); // and still the same code, for the retry
+    expect(screen.queryByText('Authenticator confirmed')).toBeNull(); // a failed proof cannot finish the step
     type('6-digit code', '654321');
     submit('Confirm authenticator code');
     await screen.findByText('Authenticator confirmed');
     expectNoLeak(SEED); // dropped the moment the code is proven
+    expect(screen.queryByRole('img', { name: /QR code/ })).toBeNull(); // the QR goes with the key
     click('Continue');
 
     click('Finish setup');

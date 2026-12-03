@@ -107,7 +107,7 @@ export function StepUpGate({ controls, view }: { controls: StepUpControls; view:
       actionLabel={open.action}
       state={open.state}
       username={view.username}
-      totpFactors={view.totpFactors.map((factor, index) => ({ id: factor.id, label: `Authenticator app ${index + 1}` }))}
+      totpFactors={view.totpFactors.map((factor, index) => ({ id: factor.id, label: factor.label || `Authenticator app ${index + 1}` }))}
       methods={methods}
       onChooseMethod={controls.choose}
       onSubmitPassword={controls.submitPassword}

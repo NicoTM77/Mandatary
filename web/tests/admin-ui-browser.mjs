@@ -3,7 +3,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { URL } from 'node:url';
 import { engineName, launchEngine, viewport } from './engine.mjs';
-import { allowsAppRequest, appOrigin, control, controlBase, rawRequest, scanSurfaces, totpCode } from './admin-ui-lib.mjs';
+import { allowsAppRequest, appOrigin, assertQrMatchesManualKey, assertTabIcon, control, controlBase, rawRequest, scanEnrollmentQr, scanSurfaces, themePersistenceFlow, totpCode } from './admin-ui-lib.mjs';
 
 /* global console, document, ClipboardEvent */
 
@@ -33,8 +33,8 @@ const observed = { blocked: [], console: [], errors: [], requests: [], responses
 const pending = [];
 const canaries = new Set();
 
-async function newContext() {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: 'block', colorScheme: scheme, viewport: viewport() });
+async function newContext(extra = {}) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: 'block', colorScheme: scheme, viewport: viewport(), ...extra });
   await context.route('**/*', (route) => {
     const request = route.request();
     if (allowsAppRequest(origin, request.url(), request.method())) return route.continue();
@@ -101,7 +101,7 @@ async function finish(extraSecrets) {
     assert.equal(response.headers['referrer-policy'], 'no-referrer');
     assert.equal(response.headers['x-content-type-options'], 'nosniff');
     if (['/', '/setup', '/login'].includes(url.pathname)) assert.equal(response.headers['content-security-policy'], CSP, `document CSP on ${url.pathname}`);
-    if (url.pathname.startsWith('/api/') && response.status !== 204) assert.match(response.headers['content-type'] ?? '', /^application\/json/);
+    if (url.pathname.startsWith('/api/') && response.status !== 204) assert.match(response.headers['content-type'] ?? '', /^application\/json/, `JSON content type on ${url.pathname} (${response.status})`);
   }
   const all = JSON.stringify({ console: observed.console, errors: observed.errors, requests: observed.requests.map((r) => r.url) });
   for (const secret of [...extraSecrets, ...canaries]) if (secret.length >= 8) assert.ok(!all.includes(secret), 'a secret reached console/error/URL output');
@@ -127,6 +127,7 @@ async function setupAndLogin() {
 
   await page.goto(new URL('/setup', origin).href);
   await theme(page);
+  await assertTabIcon(page, origin, 'setup page'); // finding 5: direct entry to /setup carries the Mandatary tab icon
   await page.getByRole('heading', { name: 'First-time setup', level: 1 }).waitFor({ state: 'attached' });
   await page.getByLabel('Setup token', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Setup token', { exact: true }).getAttribute('autocomplete'), 'off', 'setup token is not offered to password managers');
@@ -174,6 +175,12 @@ async function setupAndLogin() {
   assert.ok(!JSON.stringify(seedNode).includes(seed));
   await page.getByRole('button', { name: 'Confirm code' }).waitFor();
   assert.equal(await page.title(), 'Mandatary');
+  // Finding 1: a scannable QR code beside the written key, for the SAME pending enrollment (decoded from the pixels the browser drew).
+  const scanned = await scanEnrollmentQr(page);
+  assertQrMatchesManualKey(scanned, seed, SETUP_USER);
+  canaries.add(scanned);
+  await page.getByText('Can’t scan? Enter this key instead').waitFor();
+  await shot(page, 'setup-totp-qr');
 
   // A wrong code leaves the seed available for a retry; the right one removes it.
   await field(page, '6-digit code').fill('000000');
@@ -181,12 +188,15 @@ async function setupAndLogin() {
   await page.getByText('That code didn’t match').waitFor();
   assert.ok((await field(page, '6-digit code').inputValue()) === '', 'the rejected code is cleared');
   assert.ok(((await reveal.textContent()) ?? '').replace(/\s/g, '') === seed, 'seed still shown for the retry');
+  assert.equal(await scanEnrollmentQr(page), scanned, 'the same code is still there for the retry');
+  assert.equal(await page.getByText('Authenticator confirmed').count(), 0, 'a failed proof cannot finish the step');
   const code = totpCode(seed, await host.now());
   await field(page, '6-digit code').fill(`${code.slice(0, 3)} ${code.slice(3)}`); // pasted with a space
   await page.getByRole('button', { name: 'Confirm code' }).click();
   await page.getByText('Authenticator confirmed').waitFor();
   await step('after the key is proven (seed removed)').scan(page, []);
   assert.equal(await page.locator('[translate="no"]').count(), 0, 'no revealed-secret node remains');
+  assert.equal(await page.getByRole('img', { name: /QR code/ }).count(), 0, 'the QR code leaves with the key');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
 
   await page.getByRole('button', { name: 'Finish setup' }).click();
@@ -203,6 +213,7 @@ async function setupAndLogin() {
   await field(page, 'Password').fill(SETUP_PASSWORD);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('heading', { name: 'Verify it’s you' }).waitFor();
+  await assertTabIcon(page, origin, 'login page'); // finding 5, on the sign-in page too
   assert.equal(await page.getByRole('button', { name: 'Continue with password only' }).count(), 0, 'an administrator is never offered a password-only session');
   await shot(page, 'login-factor');
   await step('factor step').scan(page, [SETUP_PASSWORD]);
@@ -230,11 +241,25 @@ async function setupAndLogin() {
   // The consumed token and every setup route are closed (404): nothing else is revealed.
   assert.equal((await rawRequest(origin, { method: 'POST', path: '/api/v1/setup/exchange', body: { token } })).status, 404);
 
-  // Theme toggle is in memory only and flips both ways.
+  // Finding 5 on the signed-in shell, and finding 3: the three-state theme choice persists across navigation, reload and a browser restart.
   await page.goto(new URL('/', origin).href);
-  await page.getByRole('button', { name: scheme === 'light' ? 'Use dark theme' : 'Use light theme' }).click();
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), scheme === 'light' ? 'dark' : 'light');
-  await shot(page, 'home-toggled');
+  await assertTabIcon(page, origin, 'admin page');
+  await themePersistenceFlow(page, {
+    scheme,
+    screenshot: shot,
+    // This fixture serves only the sign-in and setup surfaces: a full navigation stands in for the sidebar here (the sidebar path itself
+    // is exercised against the real shell in the account-security scenario, security-ui-browser.mjs).
+    navigate: async (current) => {
+      await current.goto(new URL('/', origin).href);
+      await current.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
+    },
+    reopen: async () => {
+      const kept = await context.storageState();
+      const restarted = await newContext({ storageState: { cookies: [], origins: kept.origins } });
+      return restarted.newPage();
+    },
+  });
+  await page.goto(new URL('/', origin).href);
 
   // Sign out through the UI; the copied cookie is dead.
   await page.getByRole('button', { name: 'Sign out' }).click();

@@ -1,5 +1,5 @@
-import { defaultFetcher, isRecord, send, type ApiResult, type Fetcher } from './http';
-import { decodeCeremony, type AccountApi, type Ceremony } from './account';
+import { defaultFetcher, isKeyUri, isRecord, send, type ApiResult, type Fetcher } from './http';
+import { decodeCeremony, decodeLabel, type AccountApi, type Ceremony } from './account';
 
 /**
  * Account-security API client (`internal/auth/security_http.go`, `recovery_http.go`,
@@ -13,11 +13,14 @@ export interface TotpRowView {
   id: string;
   addedAt: number;
   status: 'active' | 'disabled';
+  /** The owner's saved name, '' when none was chosen. */
+  label: string;
 }
 
 export interface KeyRowView {
   id: string;
   addedAt: number;
+  label: string;
 }
 
 export interface AddressRowView {
@@ -50,6 +53,8 @@ export interface TotpProvisioning {
   authenticatorId: string;
   /** Reveal-once seed. The caller shows it in exactly one state and drops it. */
   seed: string;
+  /** The key URI of the same enrollment (contains the seed), for the QR code. Same lifetime as the seed. */
+  uri?: string;
   algorithm: string;
   digits: number;
   period: number;
@@ -74,9 +79,9 @@ function decodeList<T>(value: unknown, row: (item: Record<string, unknown>) => T
 function decodeInventory(value: unknown): Inventory | null {
   if (!isRecord(value)) return null;
   const totp = decodeList(value.totp, (row) =>
-    typeof row.id === 'string' && isCount(row.added_at) && (row.status === 'active' || row.status === 'disabled') ? { id: row.id, addedAt: row.added_at, status: row.status === 'active' ? ('active' as const) : ('disabled' as const) } : null,
+    typeof row.id === 'string' && isCount(row.added_at) && (row.status === 'active' || row.status === 'disabled') ? { id: row.id, addedAt: row.added_at, status: row.status === 'active' ? ('active' as const) : ('disabled' as const), label: decodeLabel(row.label) } : null,
   );
-  const keys = decodeList(value.keys, (row) => (typeof row.id === 'string' && isCount(row.added_at) ? { id: row.id, addedAt: row.added_at } : null));
+  const keys = decodeList(value.keys, (row) => (typeof row.id === 'string' && isCount(row.added_at) ? { id: row.id, addedAt: row.added_at, label: decodeLabel(row.label) } : null));
   const addresses = decodeList(value.addresses, (row) => (typeof row.id === 'string' && typeof row.address === 'string' && typeof row.confirmed === 'boolean' ? { id: row.id, address: row.address, confirmed: row.confirmed } : null));
   const codes = value.recovery_codes;
   const notices = value.notices;
@@ -115,7 +120,13 @@ function decodeProvisioning(value: unknown): TotpProvisioning | null {
   if (!isRecord(value)) return null;
   const { authenticator_id: id, secret, algorithm, digits, period } = value;
   if (typeof id !== 'string' || id === '' || typeof secret !== 'string' || secret === '' || typeof algorithm !== 'string' || !isCount(digits) || !isCount(period)) return null;
-  return { authenticatorId: id, seed: secret, algorithm, digits, period };
+  return { authenticatorId: id, seed: secret, algorithm, digits, period, ...(isKeyUri(value.uri) ? { uri: value.uri } : {}) };
+}
+
+function decodeRenamed(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  const label = decodeLabel(value.label);
+  return label === '' ? null : label;
 }
 
 function decodeCodes(value: unknown): string[] | null {
@@ -156,8 +167,9 @@ export class SecurityApi {
     return this.#account.request('/api/v1/stepup/webauthn/finish', { body: { id, response } });
   }
 
-  beginTotp(): Promise<ApiResult<TotpProvisioning>> {
-    return this.#account.request('/api/v1/account/totp', { body: {}, decode: decodeProvisioning });
+  /** `label` names the new authenticator (optional; the server validates it and answers 422 `invalid_label` for one it cannot store). */
+  beginTotp(label = ''): Promise<ApiResult<TotpProvisioning>> {
+    return this.#account.request('/api/v1/account/totp', { body: label === '' ? {} : { label }, decode: decodeProvisioning });
   }
 
   confirmTotp(authenticatorId: string, code: string): Promise<ApiResult<null>> {
@@ -173,8 +185,17 @@ export class SecurityApi {
     return this.#account.request('/api/v1/account/webauthn/register/begin', { body: {}, decode: decodeCeremony });
   }
 
-  keyFinish(id: string, response: unknown): Promise<ApiResult<null>> {
-    return this.#account.request('/api/v1/account/webauthn/register/finish', { body: { id, response } });
+  keyFinish(id: string, response: unknown, label = ''): Promise<ApiResult<null>> {
+    return this.#account.request('/api/v1/account/webauthn/register/finish', { body: label === '' ? { id, response } : { id, response, label } });
+  }
+
+  /**
+   * Renames one of this account's OWN registrations (authenticator app or security key). A display label only: the server changes nothing
+   * else, needs a recent verification like every sign-in-method change, and answers 422 `invalid_label` for a name it cannot store.
+   * Returns the name as stored.
+   */
+  renameAuthenticator(authenticatorId: string, label: string): Promise<ApiResult<string>> {
+    return this.#account.request('/api/v1/account/authenticators/rename', { body: { authenticator_id: authenticatorId, label }, decode: decodeRenamed });
   }
 
   /** As `removeTotp`: success ends every session. */

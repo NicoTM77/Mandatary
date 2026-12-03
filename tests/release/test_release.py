@@ -23,6 +23,7 @@ import footprint  # noqa: E402
 import matrix  # noqa: E402
 import collect  # noqa: E402
 import report  # noqa: E402
+import migplan  # noqa: E402
 
 
 class Budgets(unittest.TestCase):
@@ -675,6 +676,75 @@ class Report(unittest.TestCase):
         self.assertEqual(rows[0][4], "not measured")  # the configured idle measurement is absent: it is not filled in
         self.assertEqual(report.mb(None), "not measured")
         self.assertEqual(report.mb(True), "not measured")
+
+
+class MigrationPlan(unittest.TestCase):
+    """REL-MIGRATE-* must follow the migration files, not a hard-coded offset from the newest schema: `cur - 2` stopped
+    being the refusing migration when 00015 was added (both Image jobs failed), and a fixed list of older tables made the
+    forward check pass vacuously. Each case below is a schema that has not been released yet."""
+
+    MIGRATIONS = os.path.join(HERE, "..", "..", "internal", "store", "migrations")
+
+    def _dir(self, spec):
+        d = tempfile.mkdtemp(dir=os.environ.get("TMPDIR") or None)
+        self.addCleanup(lambda: [os.unlink(os.path.join(d, f)) for f in os.listdir(d)] or os.rmdir(d))
+        for version, name, up in spec:
+            with open(os.path.join(d, "%05d_%s.sql" % (version, name)), "w") as fh:
+                fh.write("-- +goose Up\n%s\n-- +goose Down\nDROP TABLE nothing_here;\n" % up)
+        return d
+
+    def test_the_real_migrations_have_the_lossy_one_below_the_prior_schema(self):
+        p = migplan.plan(self.MIGRATIONS)
+        self.assertEqual(p["lossy"], 13)  # 00013_usage_unmatched_denials
+        self.assertEqual(p["refuse_to"], 12)  # the store must stop AT 13 after trying to go below it
+        self.assertEqual(p["prior"], p["cur"] - 1)
+        self.assertGreater(p["prior"], p["lossy"])  # else N-1 would be reached through the refusing step
+        self.assertIn("totp_labels", p["new_tables"])  # the newest migration's own table, not an older one
+        self.assertTrue(p["new_tables"])
+
+    def test_the_refusal_target_is_not_counted_down_from_the_newest_schema(self):
+        base = [(12, "x", "CREATE TABLE a (i INT);"), (13, migplan.LOSSY_MIGRATION, "CREATE TABLE b (i INT);"), (14, "y", "CREATE TABLE c (i INT);")]
+        for extra in (0, 1, 2, 3):
+            spec = base + [(15 + i, "n%d" % i, "CREATE TABLE t%d (i INT);" % i) for i in range(extra)]
+            p = migplan.plan(self._dir(spec))
+            self.assertEqual((p["lossy"], p["refuse_to"]), (13, 12), extra)  # the old `cur - 2` was 12 only for extra == 0
+            self.assertEqual(p["prior"], p["cur"] - 1)
+            self.assertEqual(p["new_tables"], [spec[-1][2].split()[2]])
+
+    def test_a_schema_16_does_not_move_the_refusal_and_checks_its_own_tables(self):
+        spec = [(13, migplan.LOSSY_MIGRATION, "SELECT 1;"), (14, "a", "CREATE TABLE a1 (i INT);"), (15, "b", "CREATE TABLE b1 (i INT);"),
+                (16, "c", "CREATE TEMP TABLE stash AS SELECT 1; CREATE TABLE IF NOT EXISTS c1 (i INT); CREATE TABLE c2 (i INT);")]
+        p = migplan.plan(self._dir(spec))
+        self.assertEqual((p["cur"], p["prior"], p["lossy"], p["refuse_to"]), (16, 15, 13, 12))
+        self.assertEqual(p["new_tables"], ["c1", "c2"])  # TEMP stash tables never survive a migration; older tables are not checked
+
+    def test_a_down_section_does_not_count_as_a_table_of_the_migration(self):
+        d = self._dir([(13, migplan.LOSSY_MIGRATION, "SELECT 1;"), (14, "a", "ALTER TABLE x ADD COLUMN y INT;")])
+        with open(os.path.join(d, "00014_a.sql"), "a") as fh:
+            fh.write("CREATE TABLE restored_in_down (i INT);\n")
+        self.assertEqual(migplan.plan(d)["new_tables"], [])  # an ALTER-only migration has no table to prove; the harness then fails closed
+
+    def test_a_layout_that_cannot_support_the_scenario_is_refused_not_guessed(self):
+        with self.assertRaises(ValueError):
+            migplan.plan(self._dir([(13, "a", "SELECT 1;"), (14, "b", "SELECT 1;")]))  # no lossy migration
+        with self.assertRaises(ValueError):
+            migplan.plan(self._dir([(12, "a", "SELECT 1;"), (13, migplan.LOSSY_MIGRATION, "SELECT 1;")]))  # lossy is the newest
+        with self.assertRaises(ValueError):
+            migplan.plan(self._dir([(12, "a", "SELECT 1;"), (14, migplan.LOSSY_MIGRATION, "SELECT 1;"), (15, "b", "SELECT 1;")]))  # a gap
+        with self.assertRaises(ValueError):
+            migplan.plan(self._dir([]))
+
+    def test_the_harness_takes_its_targets_from_the_plan(self):
+        with open(os.path.join(HERE, "recovery.py")) as fh:
+            src = fh.read()
+        body = src[src.index("def migration("):]
+        for banned in ("cur - 2", "cur-2", "restore_reports", "restore_tables"):
+            self.assertNotIn(banned, body)
+        for needed in ('mp["refuse_to"]', "dr.schema_version() == lossy", "d1.schema_version() == prior", 'new_present == mp["new_tables"]', 'bool(mp["new_tables"])', "not have_before"):
+            self.assertIn(needed, body)
+        # the refusal and the N-1 proof run on separate copies of the store
+        self.assertIn('deploy.Deployment(c.e, "gx"', body)
+        self.assertIn('deploy.Deployment(c.e, "g"', body)
 
 
 if __name__ == "__main__":

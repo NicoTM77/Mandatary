@@ -527,6 +527,95 @@ func TestSelectorPreviewMatchesTheEvaluatorAndRefusesBadSelectors(t *testing.T) 
 	}
 }
 
+// Pre-Phase-2 correction, finding 4. The rule editor fills a non-Compose container's image check from the image
+// the administrative inventory shows. That is only a sound default if the inventory image IS the reference the
+// evaluator matches (so the saved rule matches the container it was made from), an exact reference is all the
+// default says (a different tag fails closed; a mutable tag is not a digest pin), and nothing in the inventory
+// grows. The server's selector validation and matching are unchanged: this pins them rather than changing them.
+func TestInventoryImageIsTheExactReferenceTheEvaluatorMatchesAndAnotherImageFailsClosed(t *testing.T) {
+	t.Parallel()
+	e := newRuleEnv(t)
+	src := &fakeTargets{}
+	e.a.WithTargetSource(src)
+	compose := map[string]string{"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}
+	src.set(
+		container(hex64("a"), "web", "ghcr.io/example/web:2.1", compose),
+		container(hex64("b"), "cache", "redis:7.4-alpine", nil),
+		container(hex64("c"), "mutable", "example/app:latest", nil),
+	)
+	page, err := e.a.RulesPage(t.Context(), e.secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]InventoryItem{}
+	for _, item := range page.Inventory {
+		byName[item.Name] = item
+	}
+	// A Compose container is identified by its labels; a non-Compose one by its image reference as it is now.
+	if w := byName["web"]; w.ComposeProject != "shop" || w.ComposeService != "web" {
+		t.Fatalf("compose container: %+v", w)
+	}
+	cache := byName["cache"]
+	if cache.Image != "redis:7.4-alpine" || cache.ComposeProject != "" || cache.ComposeService != "" {
+		t.Fatalf("non-compose container: %+v", cache)
+	}
+
+	// Save exactly what the editor sends for "cache": its name plus the image, nothing else, and read it back.
+	views := e.allow(RuleSubject{Kind: "agent", ID: e.agent}, SelectorSpec{ContainerName: cache.Name, ImagePattern: cache.Image}, opLogs)
+	got := views[0].Selector
+	if got.ContainerName != "cache" || got.ImagePattern != "redis:7.4-alpine" || got.ComposeProject != "" || got.ComposeService != "" || got.PinnedContainerID != "" || got.PinnedImageDigest != "" || got.NameIsGlob {
+		t.Fatalf("stored selector: %+v", got)
+	}
+	targetOf := func() TargetView {
+		t.Helper()
+		p, err := e.a.RulesPage(t.Context(), e.secret)
+		if err != nil || len(p.Rules) != 1 {
+			t.Fatalf("rules page: %+v %v", p, err)
+		}
+		return p.Rules[0].Target
+	}
+	if tv := targetOf(); tv.Status != "present" || tv.Matches != 1 {
+		t.Fatalf("the container the default was taken from must match: %+v", tv)
+	}
+
+	// The same name running a different image, or a different tag of the same image, no longer matches: it fails
+	// closed until the rule is updated. Nothing is inferred from the repository name.
+	for _, image := range []string{"redis:7.4", "redis:8-alpine", "evil/redis:7.4-alpine", "redis:7.4-alpine-slim", "REDIS:7.4-ALPINE"} {
+		src.set(container(hex64("b"), "cache", image, nil))
+		if tv := targetOf(); tv.Status != "missing" || tv.Matches != 0 {
+			t.Errorf("image %q must not match the exact reference redis:7.4-alpine: %+v", image, tv)
+		}
+		p, err := e.a.PreviewSelector(t.Context(), e.secret, SelectorSpec{ContainerName: "cache", ImagePattern: "redis:7.4-alpine"})
+		if err != nil || !p.Available || len(p.Matches) != 0 {
+			t.Errorf("preview of the saved selector against %q: %+v %v", image, p, err)
+		}
+	}
+	// Recreated from the very same reference (a new container ID) it matches again: the default does not pin the ID.
+	src.set(container(hex64("d"), "cache", "redis:7.4-alpine", nil))
+	if tv := targetOf(); tv.Status != "present" || tv.Matches != 1 {
+		t.Fatalf("a recreated container from the same reference must match: %+v", tv)
+	}
+
+	// A mutable tag is not a digest pin: the default saved for ":latest" matches whatever image that tag points to
+	// now, and the container is identified by the reference string alone (the digest is a separate, explicit pin).
+	latest := byName["mutable"]
+	e.allow(RuleSubject{Kind: "user", ID: e.user}, SelectorSpec{ContainerName: latest.Name, ImagePattern: latest.Image}, opStatus)
+	digestA, digestB := "sha256:"+hex64("1"), "sha256:"+hex64("2")
+	for _, d := range []string{digestA, digestB} {
+		moved := container(hex64("c"), "mutable", "example/app:latest", nil)
+		moved.ImageDigest = d
+		src.set(moved)
+		p, err := e.a.PreviewSelector(t.Context(), e.secret, SelectorSpec{ContainerName: "mutable", ImagePattern: "example/app:latest"})
+		if err != nil || len(p.Matches) != 1 {
+			t.Fatalf("tag :latest re-pointed to %s: %+v %v", d, p, err)
+		}
+		pinned, err := e.a.PreviewSelector(t.Context(), e.secret, SelectorSpec{ContainerName: "mutable", PinnedImageDigest: digestA})
+		if err != nil || (d == digestA) != (len(pinned.Matches) == 1) {
+			t.Fatalf("an explicit digest pin must follow the digest, not the tag (%s): %+v %v", d, pinned, err)
+		}
+	}
+}
+
 // abortingTargets simulates the HTTP client going away while the endpoint is being read: it cancels the
 // caller's context and then records what context the source itself was handed.
 type abortingTargets struct {

@@ -13,6 +13,8 @@ export const SYNTHETIC = {
   username: 'sample-admin',
   passwordGuidance: 'This password appears in a list of commonly used passwords. Choose something less predictable.',
   seed: 'SYNTHETIC-KEY-NOT-REAL-0000',
+  /** The key URI of the synthetic seed above, as the QR code draws it. Not a real secret; no authenticator app can use it. */
+  enrollmentUri: 'otpauth://totp/Mandatary:sample-admin?algorithm=SHA256&digits=6&issuer=Mandatary&period=30&secret=SYNTHETIC-KEY-NOT-REAL-0000',
   token: 'mdt_SYNTHETIC_NOT_A_REAL_TOKEN_0000',
   recoveryCodes: Array.from({ length: 10 }, (_, index) => `SYNTHETIC-CODE-${String(index + 1).padStart(2, '0')}-NOT-REAL`),
 

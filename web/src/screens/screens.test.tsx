@@ -7,6 +7,8 @@ import { LoginFactor, LoginPassword, StepUpPanel } from './login';
 import { AddressManagement, NoticeHealth } from './notices';
 import { SetupAccount, SetupAddresses, SetupClockNotice, SetupComplete, SetupExchange, TotpEnrollment } from './setup';
 import { ThemeProvider } from '../theme';
+import { decodeRenderedQr } from '../ui/qrDecode';
+import type { TotpEnrollState } from './contract';
 
 afterEach(cleanup);
 
@@ -225,6 +227,42 @@ test('the authenticator key exists in the DOM only while enrolment is in progres
     );
     expect(document.body.textContent?.replaceAll(' ', '')).not.toContain(seed);
   }
+});
+
+test('the enrollment QR code appears beside the manual key only while the key is shown, and encodes the same enrollment', () => {
+  const seed = 'SYNTHETIC-SEED-0000';
+  const uri = `otpauth://totp/Mandatary:sample-admin?algorithm=SHA256&digits=6&issuer=Mandatary&period=30&secret=${seed}`;
+  const withQr = (state: TotpEnrollState) => (
+    <ThemeProvider>
+      <TotpEnrollment state={state} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} />
+    </ThemeProvider>
+  );
+  const { container, rerender } = render(withQr({ kind: 'seed_shown', seed, uri }));
+  for (const state of [{ kind: 'seed_shown', seed, uri }, { kind: 'confirming', seed, uri }, { kind: 'rejected', reason: 'wrong_code', seed, uri }] as const) {
+    rerender(withQr(state));
+    const qr = screen.getByRole('img', { name: /QR code for your authenticator key/ });
+    expect(decodeRenderedQr(qr)).toBe(uri);
+    // The manual path stays: the written-out key, its copy button and the caption that names it.
+    expect(container.textContent?.replaceAll(' ', '')).toContain(seed);
+    expect(screen.getByRole('button', { name: 'Copy key' })).toBeTruthy();
+    expect(screen.getByText('Can’t scan? Enter this key instead')).toBeTruthy();
+    expect(screen.getByText(/Scan the QR code with your authenticator app, or choose “Enter a setup key”/)).toBeTruthy();
+    expect(screen.getByText(/time-based, SHA-256, 6 digits, 30-second/)).toBeTruthy();
+    // The QR is drawn, never written: neither the key nor the URI is in an attribute, a label or any text of the figure.
+    expect(qr.getAttribute('aria-label')).not.toContain(seed);
+    expect(qr.textContent).toBe('');
+  }
+  for (const state of [{ kind: 'proven' }, { kind: 'seed_lost' }, { kind: 'not_started' }, { kind: 'starting' }] as const) {
+    rerender(withQr(state));
+    expect(screen.queryByRole('img', { name: /QR code/ })).toBeNull();
+    expect(document.body.innerHTML).not.toContain('otpauth');
+  }
+  // A response without a URI (an older server, or a URI the client refused) leaves the manual key exactly as before.
+  rerender(withQr({ kind: 'seed_shown', seed }));
+  expect(screen.queryByRole('img', { name: /QR code/ })).toBeNull();
+  expect(screen.queryByText('Can’t scan? Enter this key instead')).toBeNull();
+  expect(container.textContent?.replaceAll(' ', '')).toContain(seed);
+  expect(screen.getByText(/In your authenticator app choose “Enter a setup key” and paste this key/)).toBeTruthy();
 });
 
 test('the TOTP code is sent without spaces, with one-time-code autofill and no restart offered unless supported', () => {

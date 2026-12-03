@@ -263,6 +263,33 @@ func (q *Queries) ListUserAuthenticators(ctx context.Context, userID string) ([]
 	return items, nil
 }
 
+const listUserTOTPLabels = `-- name: ListUserTOTPLabels :many
+SELECT l.authenticator_id, l.label FROM totp_labels l JOIN authenticators a ON a.id=l.authenticator_id WHERE a.user_id=?
+`
+
+func (q *Queries) ListUserTOTPLabels(ctx context.Context, userID string) ([]TotpLabel, error) {
+	rows, err := q.db.QueryContext(ctx, listUserTOTPLabels, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TotpLabel{}
+	for rows.Next() {
+		var i TotpLabel
+		if err := rows.Scan(&i.AuthenticatorID, &i.Label); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pruneTOTPAcceptances = `-- name: PruneTOTPAcceptances :exec
 DELETE FROM totp_acceptances WHERE authenticator_id=?1 AND step<?2
 `
@@ -274,6 +301,21 @@ type PruneTOTPAcceptancesParams struct {
 
 func (q *Queries) PruneTOTPAcceptances(ctx context.Context, arg PruneTOTPAcceptancesParams) error {
 	_, err := q.db.ExecContext(ctx, pruneTOTPAcceptances, arg.ID, arg.Earliest)
+	return err
+}
+
+const putTOTPLabel = `-- name: PutTOTPLabel :exec
+INSERT INTO totp_labels(authenticator_id,label) VALUES(?,?) ON CONFLICT(authenticator_id) DO UPDATE SET label=excluded.label
+`
+
+type PutTOTPLabelParams struct {
+	AuthenticatorID string
+	Label           string
+}
+
+// Display labels (pre-Phase-2 correction, finding 2). Plain text, never an authentication input.
+func (q *Queries) PutTOTPLabel(ctx context.Context, arg PutTOTPLabelParams) error {
+	_, err := q.db.ExecContext(ctx, putTOTPLabel, arg.AuthenticatorID, arg.Label)
 	return err
 }
 

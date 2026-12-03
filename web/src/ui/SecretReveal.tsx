@@ -23,6 +23,10 @@ export interface SecretRevealProps {
   items?: readonly string[];
   /** Visual grouping of a single value, e.g. 4 for TOTP keys. Copy always uses the raw value. */
   groupEvery?: number;
+  /** Something that carries the SAME secret in another form (the enrollment QR code), shown above the value. */
+  visual?: ReactNode;
+  /** Sentence naming the value when a `visual` is shown, e.g. "Can't scan? Enter this key instead". */
+  valueCaption?: string;
   copyLabel?: string;
   /**
    * Two-step dismissal (checkbox, then button). Omit ONLY where the container removes the secret
@@ -56,7 +60,7 @@ function group(value: string, size: number): string {
  * This component performs no network, storage or cryptographic work; the container owns the value's
  * lifetime and must clear its own reference in `acknowledge.onDone` / on its own removal event.
  */
-export function SecretReveal({ heading, intro, value, items, groupEvery, copyLabel = 'Copy', acknowledge, synthetic = false }: SecretRevealProps) {
+export function SecretReveal({ heading, intro, value, items, groupEvery, visual, valueCaption, copyLabel = 'Copy', acknowledge, synthetic = false }: SecretRevealProps) {
   const headingId = useId();
   const statusId = useId();
   const region = useRef<HTMLElement>(null);
@@ -111,6 +115,8 @@ export function SecretReveal({ heading, intro, value, items, groupEvery, copyLab
       </div>
       <p className="mt-2 font-medium text-warn">This is the only time it will be shown. Reloading or leaving this page removes it for good.</p>
       {intro ? <div className="mt-2 text-sm text-fg">{intro}</div> : null}
+      {visual ? <div className="mt-4 flex justify-center sm:justify-start">{visual}</div> : null}
+      {visual && valueCaption ? <p className="mt-4 text-sm font-medium text-fg">{valueCaption}</p> : null}
 
       <div translate="no" className="mt-4 rounded-control border border-line-strong bg-surface p-3 sm:p-4 font-mono text-[0.95rem] leading-relaxed text-fg">
         {items ? (

@@ -8,6 +8,7 @@ import time
 
 import executors
 import matrix
+import migplan
 import stack
 import stackdeploy as deploy
 from ctx import Ctx
@@ -233,16 +234,36 @@ def migration(c: Ctx):
     cur = main.schema_version()
     code, took = main.stop()  # graceful: the WAL is checkpointed, the copy is consistent
     exp = c.tally.totals()
-    # (1) a lossy downgrade over real data is refused and nothing is lost: usage rows with no selector exist
+    mp = migplan.plan(os.path.join(c.a.repo, "internal/store/migrations"))
+    prior, lossy = mp["prior"], mp["lossy"]
+    # (1) a lossy downgrade over real data is refused and nothing is lost: usage rows with no selector exist. The refusing
+    # migration is the one that made the selector optional, so the target is the version BELOW it and the store must stop
+    # AT it. Both come from the migration files (migplan), not from counting a fixed offset down from the newest schema, which
+    # stopped pointing at that migration the day a newer one was added.
+    dr = deploy.Deployment(c.e, "gx", key_from=main.key)
+    c.deps.append(dr)
+    copy_store(main, dr)
+    before = dr.usage_rows("usage_stats_daily") + dr.usage_rows("usage_stats_hourly")
+    rc, out, err = mig(c, dr.base + "/data/mandatary.db", mp["refuse_to"])
+    after = dr.usage_rows("usage_stats_daily") + dr.usage_rows("usage_stats_hourly")
+    c.check("REL-MIGRATE-REFUSE", "a downgrade that would lose usage rows (unmatched denials) is refused by the migration itself, the store stops at that migration's own version and the data is intact",
+            rc != 0 and out.get("refused") is True and dr.schema_version() == lossy and before == after and any(r[2] is None for r in before),
+            "rc=%s refused=%s schema now %s (started at %s, refusing migration %s) usage rows=%d unchanged=%s %s" % (rc, out.get("refused"), dr.schema_version(), cur, lossy, len(before), before == after, err[:100]))
+    # (2) prior schema (N-1) with real data -> the release image migrates forward on start and keeps everything. A SEPARATE
+    # copy is lowered to exactly cur-1 (only the newest migration's own down-migration runs), so it is the previous schema
+    # whatever lies below it, and it must not yet have the tables the newest migration creates.
     d1 = deploy.Deployment(c.e, "g", key_from=main.key)
     c.deps.append(d1)
     copy_store(main, d1)
-    db1 = d1.base + "/data/mandatary.db"
-    rc, out, err = mig(c, db1, cur - 2)
-    c.check("REL-MIGRATE-REFUSE", "a downgrade that would lose usage rows (unmatched denials) is refused by the migration itself and the data is intact", rc != 0 and d1.schema_version() == cur - 1,
-            "rc=%s schema now %s (started at %s) %s" % (rc, d1.schema_version(), cur, err[:100]))
-    # (2) prior schema (N-1) with real data -> the release image migrates forward on start and keeps everything
-    c.check("REL-MIGRATE-PRIOR", "the store is at the immediately prior schema version %d (the repository's own down-migration over a real populated store)" % (cur - 1), d1.schema_version() == cur - 1, str(d1.schema_version()))
+    rc1, out1, err1 = mig(c, d1.base + "/data/mandatary.db", prior)
+    con = d1.db()
+    try:
+        have_before = sorted(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'") if r[0] in mp["new_tables"])
+    finally:
+        con.close()
+    c.check("REL-MIGRATE-PRIOR", "the store is at the immediately prior schema version %d (the repository's own down-migration over a real populated store) and lacks the tables of migration %d" % (prior, cur),
+            cur == mp["cur"] and rc1 == 0 and d1.schema_version() == prior and not have_before,
+            "rc=%s schema=%s (binary at %s, migrations at %s) tables still present=%s %s" % (rc1, d1.schema_version(), cur, mp["cur"], have_before, err1[:100]))
     d1.up()
     ready = c.e.ready_exec(d1.mand)
     adm = deploy.Admin(d1, main.admin.username, main.admin.password, main.admin.seed)
@@ -271,12 +292,13 @@ def migration(c: Ctx):
     try:
         integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
         fk = con.execute("PRAGMA foreign_key_check").fetchall()
-        restore_tables = con.execute("SELECT count(*) FROM sqlite_master WHERE name IN ('restore_reports','restore_manifest')").fetchone()[0]
+        new_present = sorted(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'") if r[0] in mp["new_tables"])
     finally:
         con.close()
-    c.ev["migration"] = {"from": cur - 1, "to": after_v, "usage_cells": len(got), "diffs": diffs[:5], "integrity": integrity}
-    c.check("REL-MIGRATE-FORWARD", "the schema advanced %d -> %d on start; every usage total survived the migration exactly; integrity and foreign-key checks pass; the tables of the newer migration exist again" % (cur - 1, cur),
-            after_v == cur and not diffs and integrity == "ok" and not fk and restore_tables == 2, "schema=%s diffs=%s integrity=%s fk=%d tables=%s" % (after_v, diffs[:3], integrity, len(fk), restore_tables))
+    c.ev["migration"] = {"from": prior, "refused_at": lossy, "new_tables": mp["new_tables"], "to": after_v, "usage_cells": len(got), "diffs": diffs[:5], "integrity": integrity}
+    c.check("REL-MIGRATE-FORWARD", "the schema advanced %d -> %d on start; every usage total survived the migration exactly; integrity and foreign-key checks pass; the tables of the newest migration exist again" % (prior, cur),
+            after_v == cur and not diffs and integrity == "ok" and not fk and bool(mp["new_tables"]) and new_present == mp["new_tables"],
+            "schema=%s diffs=%s integrity=%s fk=%d tables=%s of %s" % (after_v, diffs[:3], integrity, len(fk), new_present, mp["new_tables"]))
     # (3) data from a NEWER schema than the binary is refused at startup, not guessed at
     d2 = deploy.Deployment(c.e, "n", key_from=main.key)
     c.deps.append(d2)

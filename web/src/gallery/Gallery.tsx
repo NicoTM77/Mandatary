@@ -136,8 +136,8 @@ function StateGallery() {
 
             <Group id="g-totp" title="Authenticator enrolment" slice={1} note="F1, F4 (the same component serves setup, account security and recovery)">
               <Specimen flow="F4-a" name="Not started"><TotpEnrollment state={{ kind: 'not_started' }} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} /></Specimen>
-              <Specimen flow="F4-b" name="Key shown once"><TotpEnrollment synthetic state={{ kind: 'seed_shown', seed: f.seed }} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} /></Specimen>
-              <Specimen flow="F4-c" name="Wrong code"><TotpEnrollment synthetic state={{ kind: 'rejected', reason: 'wrong_code', seed: f.seed }} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} /></Specimen>
+              <Specimen flow="F4-b" name="Key shown once"><TotpEnrollment synthetic state={{ kind: 'seed_shown', seed: f.seed, uri: f.enrollmentUri }} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} /></Specimen>
+              <Specimen flow="F4-c" name="Wrong code"><TotpEnrollment synthetic state={{ kind: 'rejected', reason: 'wrong_code', seed: f.seed, uri: f.enrollmentUri }} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} /></Specimen>
               <Specimen flow="F4-d" name="Key lost after reload"><TotpEnrollment state={{ kind: 'seed_lost' }} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} onRestart={noop} /></Specimen>
               <Specimen flow="F4-e" name="Confirmed"><TotpEnrollment state={{ kind: 'proven' }} algorithmLabel="SHA-256" digits={6} periodSeconds={30} onBegin={noop} onConfirm={noop} /></Specimen>
             </Group>
@@ -177,6 +177,8 @@ function StateGallery() {
             <Group id="g-methods" title="Sign-in methods" slice={2} note="F4, F5">
               <Specimen flow="F5-a" name="One app, one key"><SignInMethods totp={f.totp} keys={f.keys} maxKeys={16} onAddTotp={noop} onAddKey={noop} onAskRemove={noop} onCancelRemove={noop} onConfirmRemove={noop} /></Specimen>
               <Specimen flow="F5-b" name="Confirm removal, disabled factor"><SignInMethods totp={f.totpDisabled} keys={f.keys} maxKeys={16} confirmingRemoval={{ kind: 'webauthn', id: f.keys[0]?.id ?? '' }} onAddTotp={noop} onAddKey={noop} onAskRemove={noop} onCancelRemove={noop} onConfirmRemove={noop} /></Specimen>
+              <Specimen flow="F5-c2" name="Renaming, with the optional names beside Add"><SignInMethods totp={f.totp} keys={f.keys} maxKeys={16} renaming={{ kind: 'totp', id: f.totp[0]?.id ?? '' }} naming={{ totp: '', key: '', onTotp: noop, onKey: noop }} onStartRename={noop} onCancelRename={noop} onSaveRename={noop} onAddTotp={noop} onAddKey={noop} onAskRemove={noop} onCancelRemove={noop} onConfirmRemove={noop} /></Specimen>
+              <Specimen flow="F5-c3" name="Rename refused by the server"><SignInMethods totp={f.totp} keys={f.keys} maxKeys={16} renaming={{ kind: 'webauthn', id: f.keys[0]?.id ?? '', state: { kind: 'rejected', reason: 'invalid_label' } }} onStartRename={noop} onCancelRename={noop} onSaveRename={noop} onAddTotp={noop} onAddKey={noop} onAskRemove={noop} onCancelRemove={noop} onConfirmRemove={noop} /></Specimen>
               <Specimen flow="F5-c" name="Empty, key limit reached"><SignInMethods totp={[]} keys={f.keys} maxKeys={1} onAddTotp={noop} onAddKey={noop} onAskRemove={noop} onCancelRemove={noop} onConfirmRemove={noop} /></Specimen>
             </Group>
 
@@ -198,7 +200,7 @@ function StateGallery() {
             <Group id="g-recovery" title="Recovery" slice={2} note="F6">
               <Specimen flow="F6-e" name="Saved code form"><RestrictedRecovery state={{ kind: 'idle' }} onSubmit={noop} onBeginTotp={noop} onConfirmTotp={noop} signInHref="#" /></Specimen>
               <Specimen flow="F6-f" name="Rejected"><RestrictedRecovery state={{ kind: 'rejected', reason: 'denied' }} onSubmit={noop} onBeginTotp={noop} onConfirmTotp={noop} signInHref="#" /></Specimen>
-              <Specimen flow="F6-g" name="Code accepted: add a new authenticator"><RestrictedRecovery state={{ kind: 'capability', minutesLeft: 8, totp: { kind: 'seed_shown', seed: f.seed } }} onSubmit={noop} onBeginTotp={noop} onConfirmTotp={noop} signInHref="#" /></Specimen>
+              <Specimen flow="F6-g" name="Code accepted: add a new authenticator"><RestrictedRecovery state={{ kind: 'capability', minutesLeft: 8, totp: { kind: 'seed_shown', seed: f.seed, uri: f.enrollmentUri } }} onSubmit={noop} onBeginTotp={noop} onConfirmTotp={noop} signInHref="#" /></Specimen>
               <Specimen flow="F6-i" name="Completed"><RestrictedRecovery state={{ kind: 'completed' }} onSubmit={noop} onBeginTotp={noop} onConfirmTotp={noop} signInHref="#" /></Specimen>
               <Specimen flow="F6-j" name="Everything lost: host-local only"><HostRecoveryHelp /></Specimen>
             </Group>

@@ -42,3 +42,10 @@ UPDATE authenticators SET state='revoked',revoked_at=sqlc.arg(now),changed_at=sq
 
 -- name: ReadyNoticeIntent :exec
 INSERT INTO security_notice_outbox(id,event_id,user_id,address_id,address_version,recipient_snapshot,retain_until,dispatch_state,authority_generation) VALUES(?,?,?,?,?,?,?,'ready',?);
+
+-- Display labels (pre-Phase-2 correction, finding 2). Plain text, never an authentication input.
+-- name: PutTOTPLabel :exec
+INSERT INTO totp_labels(authenticator_id,label) VALUES(?,?) ON CONFLICT(authenticator_id) DO UPDATE SET label=excluded.label;
+
+-- name: ListUserTOTPLabels :many
+SELECT l.authenticator_id, l.label FROM totp_labels l JOIN authenticators a ON a.id=l.authenticator_id WHERE a.user_id=?;

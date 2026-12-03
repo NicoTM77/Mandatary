@@ -66,12 +66,14 @@ func (l *Lifecycle) BeginRecoveredTOTP(ctx context.Context, secret []byte, algor
 	if e != nil {
 		return Enrollment{}, ErrDenied
 	}
+	account := ""
 	e = l.repo.Control(ctx, func(q *store.Queries) error {
 		now := l.now().Unix()
 		c, u, cap, e := recoveryAuthority(ctx, q, secret, now)
 		if e != nil || cap.ReplacementAuthenticatorID.Valid {
 			return ErrDenied
 		}
+		account = u.Username
 		if e = q.CreatePendingTOTP(ctx, store.CreatePendingTOTPParams{ID: id, UserID: u.ID, CredentialGeneration: c.CredentialGeneration, CreatedAt: now, EncryptedSecret: encrypted, TotpAlgorithm: sql.NullString{String: algorithm, Valid: true}}); e != nil {
 			return e
 		}
@@ -84,7 +86,7 @@ func (l *Lifecycle) BeginRecoveredTOTP(ctx context.Context, secret []byte, algor
 	if e != nil {
 		return Enrollment{}, ErrDenied
 	}
-	return Enrollment{ID: id, secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(seed)}, nil
+	return Enrollment{ID: id, Account: account, secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(seed)}, nil
 }
 func (l *Lifecycle) ConfirmRecoveredTOTP(ctx context.Context, secret []byte, id, code, ip string) error {
 	if ctx.Err() != nil || len(code) > 64 || !l.gate.allow(ip, l.now()) {

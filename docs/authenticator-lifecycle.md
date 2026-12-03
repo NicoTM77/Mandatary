@@ -187,6 +187,29 @@ A message already handed to a relay cannot be recalled when quarantine begins;
 P1.18 must quiesce workers, quarantine/exclude all local intents/old outbox work,
 classify historical incidents and explicitly reapprove addresses before resume.
 
+## Display labels (pre-Phase-2 correction pass, finding 2)
+
+An owner may name an authenticator app or a security key when adding it and rename either afterwards
+(`POST /api/v1/account/authenticators/rename`; `authenticator_label.go`). A label is **presentation only**:
+`totp_labels` (migration `00015`) and `webauthn_credentials.label` hold it beside the credential, never inside
+the sealed record, and no authentication, replay, counter, assurance, enrolment or recovery decision reads it.
+A rename therefore keeps the credential ID, secret/public key, replay step, signature counter and assurance
+byte-identical and re-enrols nothing; it does not rename anything inside a third-party authenticator app or on the key.
+
+* Authority: it is an authenticator-lifecycle change, so it needs the same fresh maximum-assurance session
+  evidence, CSRF and origin as every factor change (class `OpAuthenticatorChange`), checked again inside the
+  write transaction. Only the signed-in user's OWN bound, non-revoked, active TOTP (or disabled-after-failures TOTP)
+  or security key can be renamed; a foreign, unknown, pending, revoked, password or empty identifier is the one
+  public denial and writes nothing.
+* Validation: 1-80 characters after trimming, valid UTF-8, only letters, marks, numbers, punctuation, symbols and
+  the ordinary space. Control, line/paragraph separator, other space, format (zero-width and bidirectional),
+  private-use and unassigned code points are refused (422 `invalid_label`, fixed code, nothing echoed), never silently
+  stripped. The UI renders a label as text only. An invalid name given at enrolment is refused before a TOTP row is created and
+  before a WebAuthn ceremony is consumed.
+* A rename queues no security notice (it changes no credential) and is not itself a secret: it appears in the
+  account inventory, the sign-in authenticator chooser and the step-up chooser. A backup carries it with the
+  rest of the database (schema version 15).
+
 ## Executable acceptance crosswalk
 
 These are component tests, not replacements for the original multi-row NIST
@@ -201,6 +224,7 @@ specifications or later integration/device/governance/release gates.
 | RATE-CEILING, N2, RANDOM-EVIDENCE |TestTOTPExhaustionDoesNotDisableRecovery, TestFailedTOTPRetryWriteStopsFurtherAcceptance, TestFailedRecoveryBudgetWriteStopsFurtherAcceptance, TestAuthenticatorEntropyFailure, TestOversizedTOTPProofRejectedBeforeEvaluation, TestOversizedRecoveryRejectedBeforeEvaluation |
 | COMPROMISE-REPORT, NOTIFY-DELIVERY protective failures |TestPasswordOnlyCompromiseReportCannotReplaceFactor, TestProtectiveRevocationSurvivesOutboxFailure, TestProtectiveIntentSurvivesRepairAndRestart, TestProtectiveMarkerFailureCannotUndoRevocation, TestProtectiveFallbackIncidentRemainsVisibleAfterRestart |
 | NOTIFY-DELIVERY, TLS-BOUNDARY, N1 |TestLifecycleEventsReachIndependentTLSReceiver, TestSecurityNoticesTLSAndFanout, TestNoticesCertificateAndAuthenticationFailures, TestNoticesMissingTLSNeverSubmitOrAuthenticate, TestNoticesPartialFailureKeepsRecipientSnapshots, TestNoticeConfigurationFailsBeforeActivation |
+| Display labels (finding 2): bounded text, owner-only, no credential change, persistence |TestAuthenticatorLabelValidation, TestAuthenticatorRenamePersistsAcrossRestartAndTouchesNothingElse, TestAuthenticatorRenameRefusesBadLabelsAndNeverTouchesTheRow, TestAuthenticatorRenameRefusesWhatTheSignedInUserDoesNotOwn, TestAuthenticatorNamedAtEnrollment, TestAuthenticatorRenameOverHTTPForTOTPAndSecurityKey, TestAuthenticatorRenameOverHTTPRefusesInvalidLabelsSafelyAndUnauthorisedCallers, TestAuthenticatorKeyNamedAtEnrollmentAndBadNameDoesNotConsumeTheCeremony, TestAuthenticatorTOTPNamedAtEnrollmentOverHTTP |
 | NOTIFY-DELIVERY retry/capacity/repair/crash |TestNoticeRetryExhaustionIsDurableAndVisible, TestNoticeBackoffBounds, TestNoticeCapacityRollsBackOrdinaryActivation, TestNoticeSharedLeaseCeilingDoesNotBlockRevocation, TestNoticeMaximumAgeAndRepairCycleBounds, TestNoticeExplicitRepairRequiresFreshAuthority, TestNoticesAmbiguousACKRetriesStableIdentity, TestNoticeCancellationAtTLSHandshakeBoundary |
 | Review242 protective admission/invalidation/delivery corrections |TestTOTPReportAdmissionFailureStopsAcceptance, TestTOTPRemovalAdmissionFailureStopsAcceptance, TestTOTPRemovalAdmissionFailureDeniesInFlightProof, TestInvalidTOTPReportsDoNotPoisonAcceptance, TestInvalidTOTPRemovalDoesNotPoisonAcceptance, TestTOTPThresholdInvalidationNoticeConcurrentRestart, TestTOTPThresholdNoticeFailureCannotUndoDisablement, TestUnboundTOTPExhaustionIsNotInvalidationNotice, TestRecipientlessProtectiveIncidentDoesNotBlockOtherAccounts, TestExhaustedNoticeDoesNotEndDispatchBatch |
 | Review277 recovery-batch invalidation / N1 / N2 / R1 |TestRecoveryThresholdInvalidationNoticeConcurrentRestart (two actual repository handles, exactly one intent/event, close/reopen, immutable original two-address TLS fanout, independent TOTP and disabled-code controls), TestRecoveryThresholdNoticeFailureCannotUndoDisablement (marker/outbox faults, durable disabled state and restart repair/manual visibility), TestRecoveryThresholdSQLiteSyncFailureIsFailClosed (actual WAL xSync faults on threshold and later expansion), TestRecoveryOnlyEvaluatedCeilingCrossingNotifies (lesser failure/backoff/oversize/wrong-password/cancelled denials do not notify or charge the batch) |

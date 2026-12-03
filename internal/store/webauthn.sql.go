@@ -189,6 +189,38 @@ func (q *Queries) GetWebAuthnKeyRecord(ctx context.Context, authenticatorID stri
 	return i, err
 }
 
+const listUserWebAuthnLabels = `-- name: ListUserWebAuthnLabels :many
+SELECT w.authenticator_id, w.label FROM webauthn_credentials w JOIN authenticators a ON a.id=w.authenticator_id WHERE a.user_id=?
+`
+
+type ListUserWebAuthnLabelsRow struct {
+	AuthenticatorID string
+	Label           string
+}
+
+func (q *Queries) ListUserWebAuthnLabels(ctx context.Context, userID string) ([]ListUserWebAuthnLabelsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUserWebAuthnLabels, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUserWebAuthnLabelsRow{}
+	for rows.Next() {
+		var i ListUserWebAuthnLabelsRow
+		if err := rows.Scan(&i.AuthenticatorID, &i.Label); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pruneWebAuthnChallenges = `-- name: PruneWebAuthnChallenges :exec
 DELETE FROM auth_challenges WHERE purpose IN ('webauthn_binding','webauthn_assertion')
 AND (expires_at<=?1 OR consumed_at IS NOT NULL)
@@ -292,6 +324,24 @@ type UpdateWebAuthnKeyRecordParams struct {
 
 func (q *Queries) UpdateWebAuthnKeyRecord(ctx context.Context, arg UpdateWebAuthnKeyRecordParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateWebAuthnKeyRecord, arg.Envelope, arg.AuthenticatorID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateWebAuthnLabel = `-- name: UpdateWebAuthnLabel :execrows
+UPDATE webauthn_credentials SET label=? WHERE authenticator_id=?
+`
+
+type UpdateWebAuthnLabelParams struct {
+	Label           string
+	AuthenticatorID string
+}
+
+// Rename of a security key's display label only: the envelope, public key, counter and assurance are untouched.
+func (q *Queries) UpdateWebAuthnLabel(ctx context.Context, arg UpdateWebAuthnLabelParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateWebAuthnLabel, arg.Label, arg.AuthenticatorID)
 	if err != nil {
 		return 0, err
 	}

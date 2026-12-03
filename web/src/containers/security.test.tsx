@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AccountApi } from '../api/account';
 import { RecoveryApi } from '../api/security';
 import { ThemeProvider, type Theme } from '../theme';
+import { decodeRenderedQr } from '../ui/qrDecode';
 import { AgentsContainer } from './AgentsContainer';
 import { FakeServer, SESSION_CSRF, empty, json, requireCsrf } from './fakeServer';
 import { LoginContainer } from './LoginContainer';
@@ -16,6 +17,13 @@ import { SecurityContainer } from './SecurityContainer';
 
 const PASSWORD = 'synthetic-security-password-canary';
 const SEED = 'SYNTHETICSEEDCANARYABCDEFGH';
+const ENROLL_URI = `otpauth://totp/Mandatary:synthetic-user?algorithm=SHA256&digits=6&issuer=Mandatary&period=30&secret=${SEED}`;
+
+/** The enrollment QR code on screen, decoded the way a phone would read it; null when there is none. */
+function enrollmentQr(): string | null {
+  const svg = screen.queryByRole('img', { name: /QR code for your authenticator key/ });
+  return svg ? decodeRenderedQr(svg) : null;
+}
 const CODES = Array.from({ length: 10 }, (_, index) => `SYNTH-CODE-CANARY-${String(index).padStart(2, '0')}`);
 const REPLACEMENT = 'SYNTH-REPLACEMENT-CANARY-77';
 const TOKEN = 'SYNTHETIC-AGENT-TOKEN-CANARY-xyz0123456789';
@@ -171,7 +179,7 @@ describe.each(themes)('account security page (%s theme)', (theme) => {
   test('an authenticator seed is shown once, proven with a code, and then gone from the page', async () => {
     const w = world((server) => {
       server
-        .route('POST', '/api/v1/account/totp', (request) => requireCsrf(request, SESSION_CSRF, () => json(201, { authenticator_id: 'totp-2', secret: SEED, algorithm: 'SHA256', digits: 6, period: 30 })))
+        .route('POST', '/api/v1/account/totp', (request) => requireCsrf(request, SESSION_CSRF, () => json(201, { authenticator_id: 'totp-2', secret: SEED, algorithm: 'SHA256', digits: 6, period: 30, uri: ENROLL_URI })))
         .route('POST', '/api/v1/account/totp/confirm', (request) => requireCsrf(request, SESSION_CSRF, () => empty()));
     });
     mountSecurity(w, theme);
@@ -179,11 +187,14 @@ describe.each(themes)('account security page (%s theme)', (theme) => {
     click('Add authenticator app');
     await screen.findByText('Your authenticator key');
     expect(shown()).toContain(SEED);
+    expect(enrollmentQr()).toBe(ENROLL_URI); // the same shared enrollment presentation as first-admin setup
+    expect(screen.getByText('Can’t scan? Enter this key instead')).toBeTruthy();
     type('6-digit code', '654321');
     submit('Confirm authenticator code');
     await screen.findByText('Authenticator confirmed');
     expect(w.server.calls('POST', '/api/v1/account/totp/confirm')[0]?.body).toEqual({ authenticator_id: 'totp-2', code: '654321' });
     expectNoLeak(SEED);
+    expect(screen.queryByRole('img', { name: /QR code/ })).toBeNull();
   });
 
   test('recovery codes are revealed once and leave the page when hidden', async () => {
@@ -431,7 +442,7 @@ describe.each(themes)('restricted recovery (%s theme)', (theme) => {
     const server = recoveryWorld((s) =>
       s
         .route('POST', '/api/v1/recovery', () => json(200, { step: 'capability', csrf_token: 'synthetic-capability-csrf', expires_at: Math.floor(Date.now() / 1000) + 600, methods: ['totp'], replacement_code: REPLACEMENT }))
-        .route('POST', '/api/v1/recovery/totp', (request) => requireCsrf(request, 'synthetic-capability-csrf', () => json(201, { authenticator_id: 'totp-9', secret: SEED, algorithm: 'SHA256', digits: 6, period: 30 })))
+        .route('POST', '/api/v1/recovery/totp', (request) => requireCsrf(request, 'synthetic-capability-csrf', () => json(201, { authenticator_id: 'totp-9', secret: SEED, algorithm: 'SHA256', digits: 6, period: 30, uri: ENROLL_URI })))
         .route('POST', '/api/v1/recovery/totp/confirm', (request) => requireCsrf(request, 'synthetic-capability-csrf', () => empty())),
     );
     mountRecovery(server, theme);
@@ -444,6 +455,7 @@ describe.each(themes)('restricted recovery (%s theme)', (theme) => {
     await waitFor(() => expect(shown()).not.toContain(REPLACEMENT));
     click('Create authenticator key');
     await screen.findByText('Your authenticator key');
+    expect(enrollmentQr()).toBe(ENROLL_URI); // recovery enrollment shows the same QR beside the key
     type('6-digit code', '654321');
     submit('Confirm authenticator code');
     await screen.findByText('Recovery complete');

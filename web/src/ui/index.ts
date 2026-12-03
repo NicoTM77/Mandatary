@@ -10,6 +10,7 @@ export { CodeField, PasswordField, TextField, type CodeFieldProps, type CodeKind
 export { AutoFocusContext, useAutoFocus } from './focus';
 export { Icon, type IconName } from './Icon';
 export { DetailRow, PageHeader, Panel, type PanelProps } from './Panel';
+export { QrCode, qrPath } from './QrCode';
 export { SecretReveal, type SecretAcknowledge, type SecretRevealProps } from './SecretReveal';
 export { Skeleton, type SkeletonProps } from './Skeleton';
 export { Steps, type StepItem } from './Steps';

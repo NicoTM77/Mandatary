@@ -111,6 +111,7 @@ export function RuleEditor({ data, editing, initial, mutation, preview, onSubmit
   const [selector, setSelector] = useState<SelectorDraft>(editing?.selector ?? EMPTY_SELECTOR);
   const [caps, setCaps] = useState<Record<CapName, string>>({ logTailMax: initialCap(editing?.limits.logTailMax), stopTimeoutMax: initialCap(editing?.limits.stopTimeoutMax) });
   const [acknowledged, setAcknowledged] = useState(false);
+  const [filled, setFilled] = useState<{ name: string; kind: 'compose' | 'image' | 'none'; replaced: boolean } | null>(null);
   const [errors, setErrors] = useState<Errors>({});
   const busy = isWorking(mutation, 'editor');
 
@@ -120,13 +121,34 @@ export function RuleEditor({ data, editing, initial, mutation, preview, onSubmit
   const selectorProblems = validateSelector(selector);
   const validSelector = Object.keys(selectorProblems).length === 0;
   const hasCap = (cap: CapName) => operations.some((op) => operationInfo(op).cap === cap);
-  const patch = (change: Partial<SelectorDraft>) => setSelector((current) => ({ ...current, ...change }));
+  const patch = (change: Partial<SelectorDraft>) => {
+    setSelector((current) => ({ ...current, ...change }));
+    // A hand edit of what the picker filled ends its description: the line must never claim more than is on screen.
+    if ('containerName' in change || 'composeProject' in change || 'composeService' in change || 'imagePattern' in change) setFilled(null);
+  };
   const identityOpen = selector.composeProject !== '' || selector.composeService !== '' || selector.imagePattern !== '' || selector.pinnedContainerId !== '' || selector.pinnedImageDigest !== '';
 
+  /**
+   * "Start from a running container". The picker owns the name and the identity checks: choosing a container REPLACES the
+   * previous name and every identity field (Compose project and service, image pattern, pins), so nothing from an earlier
+   * choice (a Compose label, an image, a pin to another container) survives into the new rule. A Compose container fills its
+   * project and service (TD 7.1); any other container fills the image pattern with its current image reference, exactly as
+   * Docker reports it: no wildcard is added and no digest is substituted. Everything stays visible and editable until save, and
+   * the line under the picker says what was filled and whether it replaced anything.
+   */
   const fillFrom = (name: string) => {
     const row: InventoryRow | undefined = data.inventory?.find((candidate) => candidate.name === name);
     if (!row) return;
-    setSelector({ ...EMPTY_SELECTOR, containerName: row.name, composeProject: row.composeProject ?? '', composeService: row.composeService ?? '' });
+    const replaced = selector.containerName.trim() !== '' || identityOpen;
+    const compose = (row.composeProject ?? '') !== '' || (row.composeService ?? '') !== '';
+    setSelector({
+      ...EMPTY_SELECTOR,
+      containerName: row.name,
+      composeProject: row.composeProject ?? '',
+      composeService: row.composeService ?? '',
+      imagePattern: compose ? '' : row.image.trim(),
+    });
+    setFilled({ name: row.name, kind: compose ? 'compose' : row.image.trim() !== '' ? 'image' : 'none', replaced });
     setErrors({});
   };
 
@@ -290,15 +312,28 @@ export function RuleEditor({ data, editing, initial, mutation, preview, onSubmit
             Endpoint: <span className="font-medium text-fg">{data.endpoint.name}</span>. This version manages one endpoint, the Docker socket on this host, and a rule can never reach another. Mandatary and its peer containers are never listed and can’t be targeted.
           </p>
           {data.inventory && data.inventory.length > 0 && !editing ? (
-            <SelectField
-              name="start-from"
-              label="Start from a running container"
-              hint="Fills in the name and, for Compose containers, the Compose project and service."
-              placeholder="Choose a container (optional)"
-              onChange={(event) => fillFrom(event.target.value)}
-              options={data.inventory.map((row) => ({ value: row.name, label: row.name }))}
-              className="max-w-sm"
-            />
+            <div className="space-y-2">
+              <SelectField
+                name="start-from"
+                label="Start from a running container"
+                hint="Fills in the name and the identity checks: the Compose project and service for a Compose container, otherwise its image. Choosing a container replaces whatever those fields held; you can still edit them below before you save."
+                placeholder="Choose a container (optional)"
+                onChange={(event) => fillFrom(event.target.value)}
+                options={data.inventory.map((row) => ({ value: row.name, label: row.name }))}
+                className="max-w-sm"
+              />
+              {filled ? (
+                <p role="status" className="max-w-prose text-sm text-muted">
+                  {filled.kind === 'compose'
+                    ? `Filled from ${filled.name}: its Compose project and service. `
+                    : filled.kind === 'image'
+                      ? `Filled from ${filled.name}: its image reference, exactly as it is now. A container started from a different image, or a different tag of this one, won’t match until you update the rule. A tag such as :latest can be re-pointed to a different image, so it is not a digest pin. `
+                      : `Filled from ${filled.name}: it reports no image reference, so no image check was added. `}
+                  {filled.replaced ? 'This replaced the name and identity checks that were there. ' : ''}
+                  Check them under “Identity checks” below.
+                </p>
+              ) : null}
+            </div>
           ) : null}
           <TextField name="containerName" label="Container name" mono value={selector.containerName} onChange={(event) => patch({ containerName: event.target.value })} error={errors.containerName} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} readOnly={busy} className="max-w-sm" />
           <CheckboxField label="Match as a pattern" hint="Use * for any characters, ? for one character and [abc] for a set. Without this, the name must match exactly." checked={selector.nameIsPattern} onChange={(checked) => patch({ nameIsPattern: checked })} />

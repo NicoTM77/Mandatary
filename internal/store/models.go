@@ -355,6 +355,11 @@ type TotpAcceptance struct {
 	OutputHash      []byte
 }
 
+type TotpLabel struct {
+	AuthenticatorID string
+	Label           string
+}
+
 type TotpPending struct {
 	AuthenticatorID string
 	SessionID       string

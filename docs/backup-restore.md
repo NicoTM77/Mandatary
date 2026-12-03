@@ -44,7 +44,7 @@ quarantined (`origin: local_retained`) and listed in the manifest.
 
 ## 3. Archive format and validation (RESTORE-06)
 
-`format: mandatary-logical-backup`, `schema_version: 1`, `database_schema_version: 14`, `backup_id`,
+`format: mandatary-logical-backup`, `schema_version: 1`, `database_schema_version: 15`, `backup_id`,
 `created_at`, `mode`, `hmac_salt`, `scope`, `secrets` (full only), `content_digest`, `integrity_hmac`.
 Order of checks, all before any state change: size bound (16 MiB) → single strict JSON object (no trailing
 data, no unknown field) → format and version names → header/mode shape → HMAC over an unambiguous encoding

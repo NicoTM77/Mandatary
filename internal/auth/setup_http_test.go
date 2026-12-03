@@ -244,6 +244,8 @@ func TestFirstAdminOverHTTP(t *testing.T) {
 	if _, ok := seed["secret"].(string); !ok || w.Header().Get("Cache-Control") == "" {
 		t.Fatal("seed not delivered once over the protected response")
 	}
+	// The enrollment QR (finding 1) is the key URI of this same pending enrollment, filed under the staged account.
+	assertEnrollmentQR(t, seed, setupTestUser)
 	if w = post("complete", `{}`, cookie, csrf); w.Code == http.StatusOK {
 		t.Fatal("completed before MFA was proven")
 	}

@@ -4,7 +4,7 @@ import process from 'node:process';
 import { URL } from 'node:url';
 import { engineName, launchEngine, viewport } from './engine.mjs';
 import { _collectViolationsForTest, auditAccessibility } from './a11y-audit.mjs';
-import { allowsAppRequest, appOrigin, control, controlBase, rawRequest, scanSurfaces, totpCode } from './admin-ui-lib.mjs';
+import { allowsAppRequest, appOrigin, assertQrMatchesManualKey, assertTabIcon, control, controlBase, rawRequest, scanEnrollmentQr, scanSurfaces, themePersistenceFlow, totpCode } from './admin-ui-lib.mjs';
 
 /* global console, document, window, getComputedStyle, requestAnimationFrame */
 
@@ -28,6 +28,8 @@ const DOCUMENTS = ['/', '/setup', '/login', '/security', '/recovery', '/agents']
 const USER = 'synthetic-user';
 const PASSWORD = 'a unique synthetic public phrase';
 const WRONG_PASSWORD = 'definitely not the right one';
+// Finding 2: the owner's own name for the second authenticator app. Deliberately contains markup characters: it must stay text.
+const APP2_NAME = 'Work <phone> & more';
 
 const browser = await launchEngine();
 const WEBKIT_SELECT_NOTE = "Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear in the style-src directive of the Content Security Policy.";
@@ -35,8 +37,8 @@ const observed = { blocked: [], console: [], errors: [], requests: [], responses
 const pending = [];
 const canaries = new Set();
 
-async function newContext(size = viewport()) {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: 'block', colorScheme: scheme, viewport: size });
+async function newContext(size = viewport(), extra = {}) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: 'block', colorScheme: scheme, viewport: size, ...extra });
   await context.route('**/*', (route) => {
     const request = route.request();
     if (allowsAppRequest(origin, request.url(), request.method())) return route.continue();
@@ -201,6 +203,24 @@ async function securityFlows() {
   await signIn(page, seed);
   const first = await sessionCookie(context);
   await theme(page);
+  await assertTabIcon(page, origin, 'signed-in page'); // finding 5
+  // Finding 3: the reported path: choose a theme, then move around the sidebar (Account security <-> Agent tokens); it must stay chosen.
+  await themePersistenceFlow(page, {
+    scheme,
+    screenshot: shot,
+    navigate: async (current) => {
+      await openMenu(current); // a phone-sized viewport collapses the navigation behind the Menu button
+      const onAgents = (await current.getByRole('heading', { name: 'Agents', level: 1 }).count()) > 0;
+      await current.getByRole('link', { name: onAgents ? 'Account security' : 'Agent tokens' }).first().click();
+      await current.getByRole('heading', { name: onAgents ? 'Account security' : 'Agents', level: 1 }).waitFor();
+    },
+    reopen: async () => {
+      const kept = await context.storageState();
+      const restarted = await newContext(viewport(), { storageState: { cookies: [], origins: kept.origins } });
+      return restarted.newPage();
+    },
+  });
+  await openMenu(page);
   await page.getByRole('link', { name: 'Account security' }).first().click();
   await page.getByRole('heading', { name: 'Account security', level: 1 }).waitFor();
   await page.getByText('Authenticator app 1', { exact: true }).waitFor();
@@ -242,18 +262,56 @@ async function securityFlows() {
   const seedParts = await revealed(page, 'Your authenticator key');
   const seed2 = seedParts.join('');
   assert.match(seed2, /^[A-Z2-7]{26,}$/, 'a base32 seed was shown');
+  // Finding 1 on the account page: the same shared enrollment presentation, the same pending enrollment, scannable in this theme.
+  const scanned2 = await scanEnrollmentQr(page);
+  assertQrMatchesManualKey(scanned2, seed2, USER);
+  canaries.add(scanned2);
   await shot(page, 'totp-seed');
   const proof = totpCode(seed2, await host.now());
   await field(page, '6-digit code').fill(proof);
   await button(page, 'Confirm code').click();
   await page.getByRole('heading', { name: 'Authenticator confirmed' }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Your authenticator key' }).count(), 0);
+  assert.equal(await page.getByRole('img', { name: /QR code/ }).count(), 0, 'the QR code is gone with the key');
   await step('seed gone after proof').scan(page, [seed2, PASSWORD]);
   canaries.add(seed2);
   await page.getByText('Authenticator app 2', { exact: true }).waitFor();
   // A reload never shows the seed again.
   await openSecurity(page);
   await step('seed gone after reload').scan(page, [seed2]);
+
+  // ── finding 2: rename an authenticator app (a display label only)
+  const inventoryAt = async () => (await apiAs(context, await sessionCookie(context), { method: 'GET', path: '/api/v1/account/security' })).json;
+  const credentialsBefore = JSON.stringify((await inventoryAt()).totp.map(({ id, added_at: addedAt, status }) => ({ id, addedAt, status })));
+  const app2 = (await inventoryAt()).totp[1];
+  assert.equal(app2.label, '', 'an unnamed app has no saved name');
+  await button(page, 'Rename Authenticator app 2').click();
+  const editor = page.getByRole('form', { name: 'Rename' });
+  await editor.getByLabel('Name', { exact: true }).fill('Thrown away');
+  await shot(page, 'rename-editor');
+  await step('rename editor open').scan(page, [PASSWORD]);
+  await button(page, 'Cancel').click(); // Cancel leaves the name unchanged and sends nothing
+  await page.getByText('Authenticator app 2', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Thrown away').count(), 0);
+  assert.equal((await inventoryAt()).totp[1].label, '');
+  await button(page, 'Rename Authenticator app 2').click();
+  await editor.getByLabel('Name', { exact: true }).fill('x'.repeat(81));
+  await button(page, 'Save name').click();
+  await editor.getByText('Use at most 80 characters.').waitFor();
+  assert.equal((await inventoryAt()).totp[1].label, '', 'an invalid name changed nothing');
+  await editor.getByLabel('Name', { exact: true }).fill(`  ${APP2_NAME}  `);
+  await button(page, 'Save name').click();
+  await page.getByText(APP2_NAME, { exact: true }).waitFor();
+  assert.equal(await page.locator('phone').count(), 0, 'a saved name is rendered as text, never as markup');
+  await shot(page, 'renamed');
+  await step('after rename').scan(page, [PASSWORD]);
+  // Persisted: a reload, and the server's own view, show it; no credential member changed.
+  await openSecurity(page);
+  await page.getByText(APP2_NAME, { exact: true }).waitFor();
+  const renamed = await inventoryAt();
+  assert.equal(renamed.totp[1].label, APP2_NAME);
+  assert.equal(JSON.stringify(renamed.totp.map(({ id, added_at: addedAt, status }) => ({ id, addedAt, status }))), credentialsBefore, 'only the label changed');
+  assert.equal(renamed.totp[0].label, '', 'the other authenticator keeps its default name');
 
   // ── recovery codes: revealed once, gone after hiding and after a reload
   await button(page, 'Create recovery codes').click();
@@ -307,7 +365,7 @@ async function securityFlows() {
   // ── signing in with the second app: the person names which app the code is from
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.waitForURL(new URL('/login', origin).href);
-  await signIn(page, seed2, { app: 'Authenticator app 2' });
+  await signIn(page, seed2, { app: APP2_NAME }); // the sign-in chooser shows the saved name
   await shot(page, 'login-app-choice');
 
   // ── agents: reveal-once token, accepted by the shared verifier, revoked
@@ -336,8 +394,8 @@ async function securityFlows() {
   // ── removing an authenticator ends every session (including this one) and the page says so
   await openSecurity(page);
   const current = await sessionCookie(context);
-  await page.getByRole('button', { name: 'Remove Authenticator app 2' }).click();
-  await page.getByRole('group', { name: 'Confirm removing Authenticator app 2' }).getByRole('button', { name: 'Remove Authenticator app 2' }).click();
+  await page.getByRole('button', { name: `Remove ${APP2_NAME}` }).click();
+  await page.getByRole('group', { name: `Confirm removing ${APP2_NAME}` }).getByRole('button', { name: `Remove ${APP2_NAME}` }).click();
   await page.getByText('Sign-in method removed', { exact: true }).waitFor();
   await shot(page, 'removed');
   assert.equal((await context.cookies()).some((cookie) => cookie.name === SESSION_COOKIE), false, 'the server cleared the session cookie');
@@ -628,11 +686,14 @@ async function keyFlows() {
   await signIn(page, seed);
   await openSecurity(page);
   assert.equal(await button(page, 'Add security key').isEnabled(), true, 'the server offered security keys');
+  // Finding 2: a key can be named while it is added.
+  await field(page, 'Name for the next security key (optional)').fill('Desk key');
   await button(page, 'Add security key').click();
   await page.getByText('Your security key is ready to use').waitFor();
   await shot(page, 'key-added');
   await openSecurity(page);
-  await page.getByText('Security key 1', { exact: true }).waitFor();
+  await page.getByText('Desk key', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Security key 1', { exact: true }).count(), 0, 'the chosen name replaces the positional default');
   await step('key added').scan(page, [PASSWORD]);
   await button(page, 'Sign out').click();
   await page.waitForURL(new URL('/login', origin).href);
@@ -650,6 +711,17 @@ async function keyFlows() {
   assert.deepEqual({ assurance: info.json.assurance, methods: info.json.methods, phishingResistant: info.json.phishing_resistant }, { assurance: 'aal2', methods: ['webauthn-uv'], phishingResistant: true });
   await page.getByText('Security key with verification').first().waitFor();
   await shot(page, 'key-session');
+
+  // Finding 2: rename the key after registration. A display label only: this very key signs in again below (credential, counter and assurance untouched).
+  await openSecurity(page);
+  await button(page, 'Rename Desk key').click();
+  await page.getByRole('form', { name: 'Rename' }).getByLabel('Name', { exact: true }).fill('Blue key');
+  await button(page, 'Save name').click();
+  await page.getByText('Blue key', { exact: true }).waitFor();
+  await openSecurity(page);
+  await page.getByText('Blue key', { exact: true }).waitFor();
+  assert.equal((await apiAs(context, await sessionCookie(context), { method: 'GET', path: '/api/v1/account/security' })).json.keys[0].label, 'Blue key');
+  await step('key renamed').scan(page, [PASSWORD]);
 
   // Step-up with the key after the window: a fresh session, no password typed.
   await host.advance(16 * 60);
@@ -687,8 +759,8 @@ async function keyFlows() {
 
   // Removing the key ends every session.
   await openSecurity(page);
-  await page.getByRole('button', { name: 'Remove Security key 1' }).click();
-  await page.getByRole('group', { name: 'Confirm removing Security key 1' }).getByRole('button', { name: 'Remove Security key 1' }).click();
+  await page.getByRole('button', { name: 'Remove Blue key' }).click();
+  await page.getByRole('group', { name: 'Confirm removing Blue key' }).getByRole('button', { name: 'Remove Blue key' }).click();
   await page.getByText('Sign-in method removed', { exact: true }).waitFor();
   assert.equal((await context.cookies()).some((cookie) => cookie.name === SESSION_COOKIE), false);
 
@@ -717,6 +789,7 @@ async function denialMatrix() {
     ['/api/v1/account/totp', {}],
     ['/api/v1/account/totp/confirm', { authenticator_id: 'x', code: '000000' }],
     ['/api/v1/account/totp/remove', { authenticator_id: 'x' }],
+    ['/api/v1/account/authenticators/rename', { authenticator_id: 'x', label: 'Renamed' }],
     ['/api/v1/account/recovery-codes', {}],
     ['/api/v1/account/addresses', { address: 'nobody@example.invalid' }],
     ['/api/v1/account/addresses/remove', { id: 'x' }],

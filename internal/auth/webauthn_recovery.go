@@ -37,7 +37,7 @@ func (w *WebAuthnService) BeginRecoveredRegistration(ctx context.Context, secret
 }
 
 func (w *WebAuthnService) FinishRecoveredRegistration(ctx context.Context, secret []byte, id string, response []byte) error {
-	return w.finishRegistration(ctx, secret, id, response, true)
+	return w.finishRegistration(ctx, secret, id, response, true, "")
 }
 
 func (w *WebAuthnService) completeRecoveredBinding(ctx context.Context, q *store.Queries, c store.InstallationControl, user, capability, id string, now int64) error {
